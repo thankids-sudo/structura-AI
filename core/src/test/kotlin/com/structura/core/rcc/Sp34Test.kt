@@ -83,4 +83,21 @@ class Sp34Test {
         val cs = ModelScenes.build(m, rcc, f, setOf(col.member))
         assertTrue(cs.items.filterIsInstance<Scene3D.Bar>().count { !it.main } > 15)
     }
+
+    @Test
+    fun slabAndFootingBarsInTheScene() {
+        val m0 = Benchmarks.building()
+        val top = m0.nodes.maxOf { it.z }
+        val m = com.structura.core.fem.SlabSystem.addSlabs(m0, com.structura.core.fem.SlabSystem.bays(m0, top), 0.15, 2.0, 1.0, 25.0)
+        val sd = com.structura.core.fem.SlabSystem.design(m)
+        assertTrue(sd.isNotEmpty())
+        val res = FrameSolver.analyseAll(m, LoadCombination.forModel(m.loadCases))
+        val rcc = RccModelDesign.design(m, res)
+        val f = RccModelDesign.designFootings(m, res)
+        val without = ModelScenes.build(m, rcc, f).items.count { it is Scene3D.Bar }
+        val with = ModelScenes.build(m, rcc, f, slabs = sd)
+        assertTrue(with.items.count { it is Scene3D.Bar } > without + sd.size * 10)
+        // footing mesh bars have legs turned up (4-point polylines)
+        assertTrue(with.items.filterIsInstance<Scene3D.Bar>().count { it.pts.size == 4 } >= f.size)
+    }
 }

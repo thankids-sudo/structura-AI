@@ -63,6 +63,20 @@ fun layerColor(l: Layer): Color = when (l) {
     Layer.BOLT -> Color(0xFFC62828)
 }
 
+/** The detail drawing and its PDF report for a designed element held in [DesignSession] ("beam", "column", "footing", "slab"). */
+fun drawingFor(kind: String): Pair<Drawing, () -> com.structura.core.report.ReportDoc>? {
+    val S = DesignSession
+    return runCatching {
+        when (kind) {
+            "beam" -> BeamDetailer.detail(S.beamInput!!, S.beamResult!!, S.beamOpt()) to { com.structura.core.rcc.MemberReports.beam(S.beamInput!!, S.beamResult!!, opt = S.beamOpt()) }
+            "column" -> com.structura.core.drawing.ColumnDetailer.detail(S.columnInput!!, S.columnResult!!) to { com.structura.core.rcc.MemberReports.column(S.columnInput!!, S.columnResult!!) }
+            "footing" -> com.structura.core.drawing.FootingDetailer.detail(S.footingInput!!, S.footingResult!!) to { com.structura.core.rcc.MemberReports.footing(S.footingInput!!, S.footingResult!!) }
+            "slab" -> com.structura.core.drawing.SlabDetailer.detail(S.slabInput!!, S.slabResult!!, S.slabContinuity) to { com.structura.core.rcc.MemberReports.slab(S.slabInput!!, S.slabResult!!, S.slabContinuity) }
+            else -> null
+        }
+    }.getOrNull()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DrawingScreen(onBack: () -> Unit) {

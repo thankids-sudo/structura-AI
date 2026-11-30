@@ -24,7 +24,8 @@ object ModelScenes {
     private fun f0(v: Double) = String.format(java.util.Locale.US, "%.0f", v)
     private fun v(p: com.structura.core.fem.Vec3) = V(p.x, p.y, p.z)
 
-    fun build(model: FrameModel, rcc: List<RccModelDesign.MemberDesign>?, footings: List<FoundationDesign.Result>?, only: Set<Int>? = null): Scene3D {
+    fun build(model: FrameModel, rcc: List<RccModelDesign.MemberDesign>?, footings: List<FoundationDesign.Result>?, only: Set<Int>? = null,
+              slabs: List<com.structura.core.fem.SlabSystem.SlabDesign>? = null): Scene3D {
         val detail = only != null
         val members = model.members.filter { only == null || it.id in only }
         val design = rcc?.associateBy { it.member } ?: emptyMap()
@@ -252,11 +253,62 @@ object ModelScenes {
             val ex = V(Math.cos(ang), Math.sin(ang), 0.0); val ey = V(-Math.sin(ang), Math.cos(ang), 0.0)
             val cc = V(f.cx, f.cy, z)
             val nL = min(f.nL, if (detail) 40 else 14); val nB = min(f.nB, if (detail) 40 else 14)
-            for (k in 0 until nL) { val u = -f.b / 2 + 0.06 + (f.b - 0.12) * k / max(1, nL - 1); sb.bar(listOf(cc + ey * u - ex * (f.l / 2 - 0.06), cc + ey * u + ex * (f.l / 2 - 0.06)), f.dia) }
-            for (k in 0 until nB) { val u = -f.l / 2 + 0.06 + (f.l - 0.12) * k / max(1, nB - 1); sb.bar(listOf(cc + ex * u - ey * (f.b / 2 - 0.06) + V(0.0, 0.0, f.dia / 1000), cc + ex * u + ey * (f.b / 2 - 0.06) + V(0.0, 0.0, f.dia / 1000)), f.dia, main = false) }
+            // SP 34: mesh legs turned up at the edges to the top cover (edge depth for sloped / stepped)
+            val up = V(0.0, 0.0, max(0.1, (if (f.type == FootingType.SLOPED || f.type == FootingType.STEPPED) f.edge else f.depth) / 1000 - 0.12))
+            for (k in 0 until nL) { val u = -f.b / 2 + 0.06 + (f.b - 0.12) * k / max(1, nL - 1); val p0 = cc + ey * u - ex * (f.l / 2 - 0.06); val p1 = cc + ey * u + ex * (f.l / 2 - 0.06); sb.bar(listOf(p0 + up, p0, p1, p1 + up), f.dia) }
+            for (k in 0 until nB) { val u = -f.l / 2 + 0.06 + (f.l - 0.12) * k / max(1, nB - 1); val lift = V(0.0, 0.0, f.dia / 1000); val p0 = cc + ex * u - ey * (f.b / 2 - 0.06) + lift; val p1 = cc + ex * u + ey * (f.b / 2 - 0.06) + lift; sb.bar(listOf(p0 + up, p0, p1, p1 + up), f.dia, main = false) }
             if (f.type == FootingType.COMBINED) {
                 val zt = n.z - 0.06
                 for (k in 0 until min(10, nL)) { val u = -f.b / 2 + 0.06 + (f.b - 0.12) * k / max(1, min(10, nL) - 1); sb.bar(listOf(V(f.cx, f.cy, zt) + ey * u - ex * (f.l / 2 - 0.06), V(f.cx, f.cy, zt) + ey * u + ex * (f.l / 2 - 0.06)), f.dia) }
+            }
+        }
+        // ---- slab reinforcement per SP 34 Section 9 / IS 456 Annex D: bottom bars both ways into the beams (to the beam
+        // centre line), top bars over continuous edges to 0.3·lx, over discontinuous edges 50 % of the span steel to 0.1·lx.
+        if (!detail && slabs != null) for (sd in slabs) {
+            val bay = sd.bay; val t = sd.slab.t; val cv = 0.02
+            val phi = sd.input.barDia; val pm = phi / 1000
+            val zb = bay.z - t + cv + pm / 2; val zt = bay.z - cv - pm / 2
+            val shortAlongX = (bay.x1 - bay.x0) <= (bay.y1 - bay.y0) + 1e-9
+            fun rows(sp: Double, from: Double, to: Double, cap: Int): List<Double> {
+                val n = max(2, ((to - from) / max(sp / 1000, 0.05)).toInt() + 1)
+                val all = (0 until n).map { from + (to - from) * it / (n - 1) }
+                return thin(all, cap)
+            }
+            val cap = 12
+            // short-span bars (lowest layer), long-span bars above them
+            val sx = sd.result.spacingX; val syv = sd.result.spacingY
+            val dia2 = if (sd.input.twoWay) phi else sd.input.distBarDia
+            if (shortAlongX) {
+                for (y in rows(sx, bay.y0 + 0.05, bay.y1 - 0.05, cap)) sb.bar(listOf(V(bay.x0, y, zb), V(bay.x1, y, zb)), phi)
+                for (x in rows(syv, bay.x0 + 0.05, bay.x1 - 0.05, cap)) sb.bar(listOf(V(x, bay.y0, zb + pm), V(x, bay.y1, zb + pm)), dia2, main = false)
+            } else {
+                for (x in rows(sx, bay.x0 + 0.05, bay.x1 - 0.05, cap)) sb.bar(listOf(V(x, bay.y0, zb), V(x, bay.y1, zb)), phi)
+                for (y in rows(syv, bay.y0 + 0.05, bay.y1 - 0.05, cap)) sb.bar(listOf(V(bay.x0, y, zb + pm), V(bay.x1, y, zb + pm)), dia2, main = false)
+            }
+            // top bars perpendicular to each edge
+            val p = bay.corners.map { model.node(it).pos }
+            val cx = (bay.x0 + bay.x1) / 2; val cy = (bay.y0 + bay.y1) / 2
+            val top = sd.result.top
+            for (k in 0 until 4) {
+                val a0 = p[k]; val a1 = p[(k + 1) % 4]
+                val edgeLen = (a1 - a0).length
+                val longEdge = abs(edgeLen - bay.ly) < 0.01 && bay.ly > bay.lx + 0.01
+                val cont = sd.continuous.getOrElse(k) { false }
+                val spNeg = if (longEdge) top?.spacingXNeg ?: 0.0 else top?.spacingYNeg ?: 0.0
+                val span = if (longEdge) sx else syv
+                val sp = if (cont) (spNeg.takeIf { it > 0 } ?: span) else 2 * span      // discontinuous: 50 % of span steel
+                val ext = (if (cont) 0.3 else 0.1) * bay.lx
+                val along = V(a1.x - a0.x, a1.y - a0.y, 0.0) * (1.0 / max(edgeLen, 1e-9))
+                var inward = V(-along.y, along.x, 0.0)
+                val mid = V((a0.x + a1.x) / 2, (a0.y + a1.y) / 2, 0.0)
+                if ((cx - mid.x) * inward.x + (cy - mid.y) * inward.y < 0) inward = inward * -1.0
+                val leg = V(0.0, 0.0, -(t - 2 * cv - pm))
+                for (s0 in rows(sp, 0.05, edgeLen - 0.05, if (cont) 8 else 5)) {
+                    val e = V(a0.x, a0.y, zt) + along * s0
+                    val outer = if (cont) e - inward * 0.12 else e                    // over the beam (the neighbour carries its 0.3·l)
+                    val inner = e + inward * ext
+                    sb.bar(listOf(outer + (if (cont) V(0.0, 0.0, 0.0) else leg * 0.6), outer, inner, inner + leg), phi, main = false)
+                }
             }
         }
         // ---- loads

@@ -242,6 +242,8 @@ One rule set used by the main-space 3D, the 2D detail drawings, the BBS and the 
 - **Curtailment (SP 34 Fig. 8.15):** ≥ ½ bottom bars into both supports, the rest stopped 0.1 l (end) / 0.15 l (interior) from the face; two top hangers through; extra top bars to 0.15 l and 0.25 l (≥ Ld) from the face.
 - **Links / hoops:** first link 50 mm from the face, 2d hinge zones at min(d/4, 8φ, 100), d/2 elsewhere; column confinement over lo = max(D, lc/6, 450) at min(Dmin/4, 6φ, 100), continued through the joint; 135° hooks with max(10φ, 75) extension.
 - **Laps:** columns only in the middle half (cranked 1:6, hoops ≤ 150 over the lap); beams not in joints, within 2d or at hinges. Column starters sit on the footing mat with a 90° leg; roof column bars are bent 90° into the beam by 12φ.
+- **Slabs (3D):** bottom bars both ways into the beams to the centre line; top bars over continuous edges to 0.3·lx, over discontinuous edges half the span steel to 0.1·lx (SP 34 Sec. 9, Annex D-1.7). **Footings:** mesh legs turned up to the top cover.
+- **One window:** in the main space every detail drawing opens over the 3D (PDF, DXF, Fit, ▴ expand, ✕) — member inspector → Drawing tab, node inspector → Footing detail, slab inspector → Detail drawing.
 - Simply supported standalone beams keep IS 456 stirrup spacing (no hinge zones); continuous / frame beams use IS 13920 zones.
 
 ## Maintaining

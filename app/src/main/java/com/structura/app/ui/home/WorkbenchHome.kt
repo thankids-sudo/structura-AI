@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -199,6 +200,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var slabDes by remember(model) { mutableStateOf<List<com.structura.core.fem.SlabSystem.SlabDesign>>(emptyList()) }
     var inspS by remember { mutableStateOf<Int?>(null) }
     var slabDialog by remember { mutableStateOf<Pair<com.structura.core.fem.ModelOps.Sel, com.structura.core.fem.SlabSpec?>?>(null) }
+    /** One-window interface: the detail drawing opens over the 3D space instead of a separate screen. */
+    var inlineDwg by remember { mutableStateOf<Pair<com.structura.core.drawing.Drawing, () -> com.structura.core.report.ReportDoc>?>(null) }
+    var dwgBig by remember { mutableStateOf(false) }
+    var dwgFit by remember { mutableStateOf(0) }
+    var inspBig by remember { mutableStateOf(false) }
     var footings by remember(model) { mutableStateOf<List<com.structura.core.rcc.FoundationDesign.Result>>(emptyList()) }
     var solid by remember { mutableStateOf(false) }
     var annLevel by remember { mutableStateOf(1) }                 // 0 none · 1 node + member numbers · 2 + sections
@@ -320,7 +326,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 DesignSession.beamDetailFor = inp
                 DesignSession.beamInput = inp; DesignSession.beamResult = com.structura.core.rcc.BeamDesigner.design(inp); DesignSession.drawingKind = "beam"
             }
-            onOpen(Routes.RCC_DRAWING)
+            inlineDwg = com.structura.app.ui.drawing.drawingFor(DesignSession.drawingKind); dwgFit++
         }.onFailure { status = "Detail: ${it.message}" }
     }
     fun openFootingDetail(fd: com.structura.core.rcc.FoundationDesign.Result) {
@@ -330,7 +336,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 model.footings[fd.node]?.sbc ?: 200.0, col?.let { RccModelDesign.fck(it.material) } ?: 25.0, 500.0, fd.dia)
             DesignSession.footingInput = inp; DesignSession.footingResult = com.structura.core.rcc.FootingDesigner.design(inp); DesignSession.drawingKind = "footing"
             if (fd.type != com.structura.core.fem.FootingType.PAD) status = "${fd.type.label}: the drawing shows the equivalent pad"
-            onOpen(Routes.RCC_DRAWING)
+            inlineDwg = com.structura.app.ui.drawing.drawingFor("footing"); dwgFit++
         }.onFailure { status = "Footing detail: ${it.message}" }
     }
 
@@ -460,7 +466,12 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     .clickable(role = Role.Tab) { mode = md; pending = null; hint = false; if (md != Mode.EDIT) sel = ModelOps.Sel()
                         if (md == Mode.EDIT) { camera.front(); plane = Plane.XZ } },
                     contentAlignment = Alignment.Center) {
-                    Text(md.label, color = if (on) Paper else InkB, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                    val done = when (md) {
+                        Mode.MODEL -> model.members.isNotEmpty(); Mode.EDIT -> false
+                        Mode.LOADS -> model.memberLoads.isNotEmpty() || model.nodalLoads.isNotEmpty() || model.slabs.isNotEmpty()
+                        Mode.ANALYSE -> results != null; Mode.DESIGN -> rcc != null
+                    }
+                    Text(md.label + if (done) " ✓" else "", color = if (on) Paper else InkB, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 if (k < Mode.entries.size - 1) Box(Modifier.width(1.dp).height(38.dp).background(InkB))
             }
@@ -471,7 +482,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             val analyse = mode == Mode.ANALYSE
             val wpOff = when (plane) { Plane.XY -> ucs.z; Plane.XZ -> ucs.y; Plane.YZ -> ucs.x }
             if (solid) {
-                val scene = remember(model, rcc, footings) { ModelScenes.build(model, rcc, footings) }
+                val scene = remember(model, rcc, footings, slabDes) { ModelScenes.build(model, rcc, footings, slabs = slabDes) }
                 com.structura.app.ui.viz.SceneView(scene, Modifier.fillMaxSize().padding(top = 0.dp, end = 52.dp), mono = true)
             } else FrameView3D(
                 model, if (analyse) shown?.second else null, if (analyse) view else ResultView.MODEL, Modifier.fillMaxSize(), animate = true, camera = camera,
@@ -504,7 +515,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 Square(when (annLevel) { 0 -> "Aa"; 1 -> "N/M"; else -> "Sec" }) { annLevel = (annLevel + 1) % 3 }
                 Square(if (dims) "↔✓" else "↔") { dims = !dims }
                 if (model.cad.isNotEmpty()) Square(if (showCad) "CAD✓" else "CAD") { showCad = !showCad }
-                Square(if (solid) "▣✓" else "▣") { solid = !solid; if (solid && rcc == null && results != null) runDesign() }
+                Square(if (solid) "Solid✓" else "Solid") { solid = !solid; if (solid && rcc == null && results != null) runDesign() }
             }
             // phase rail (model mode)
             if (mode == Mode.MODEL && !solid) Column(Modifier.align(Alignment.CenterStart).padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -608,15 +619,34 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     }
                 }
             }
+            // ---------------- detail drawing in the same window (over the 3D space)
+            inlineDwg?.let { (dwg, rep) ->
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(if (dwgBig) 1f else 0.62f)
+                    .border(BorderStroke(1.dp, InkB)).background(Paper)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(dwg.title, color = InkB, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                        Pill("PDF", false) { runCatching { com.structura.app.report.PdfExport.share(context, rep()) }.onFailure { status = "PDF: ${it.message}" } }
+                        Pill("DXF", false) { shareTextFile(context, dwg.title.replace(Regex("[^A-Za-z0-9]+"), "_") + ".dxf", "application/dxf",
+                            com.structura.core.drawing.DxfWriter.write(dwg), "Structura AI — ${dwg.title} (DXF R12)") }
+                        Pill("Fit", false) { dwgFit++ }
+                        Pill(if (dwgBig) "▾" else "▴", false) { dwgBig = !dwgBig }
+                        Pill("✕", false) { inlineDwg = null }
+                    }
+                    Text("SP 34 detailing · pinch to zoom, drag to pan · notes at the bottom", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 10.dp))
+                    com.structura.app.ui.drawing.DrawingCanvas(dwg, dwgFit, Modifier.fillMaxWidth().weight(1f))
+                }
+            }
         }
 
         // ---------------- inspector
         val islab = inspS?.let { id -> model.slabs.firstOrNull { it.id == id } }
-        if (islab != null && inspM == null && inspN == null) Column(Modifier.fillMaxWidth().heightIn(max = 330.dp).border(BorderStroke(1.dp, InkB)).background(Paper)) {
+        if (islab != null && inspM == null && inspN == null) Column(Modifier.fillMaxWidth().heightIn(max = if (inspBig) 620.dp else 330.dp).border(BorderStroke(1.dp, InkB)).background(Paper)) {
             val bay = com.structura.core.fem.SlabSystem.bayOf(model, islab)
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("S${islab.id} · slab D ${fmt0(islab.t * 1000)} · " + (bay?.let { "${fmt2(it.lx)} × ${fmt2(it.ly)} m at z ${fmt2(it.z)}" } ?: "not a rectangular bay"),
                     color = InkB, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Pill(if (inspBig) "▾" else "▴", false) { inspBig = !inspBig }
                 Pill("✕", false) { inspS = null }
             }
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -635,7 +665,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     Pill("✎ Edit slab", false) { slabDialog = com.structura.core.fem.ModelOps.Sel() to islab }
                     if (sd != null) Pill("Detail drawing ›", true) {
                         DesignSession.slabInput = sd.input; DesignSession.slabResult = sd.result; DesignSession.slabContinuity = sd.continuous; DesignSession.drawingKind = "slab"
-                        onOpen(Routes.RCC_DRAWING)
+                        inlineDwg = com.structura.app.ui.drawing.drawingFor("slab"); dwgFit++
                     }
                     Pill("🗑 Delete slab", false) { commit(model.copy(slabs = model.slabs.filter { it.id != islab.id }), "S${islab.id} deleted"); inspS = null }
                 }
@@ -643,7 +673,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
         val im = inspM?.let { id -> model.members.firstOrNull { it.id == id } }
         val inode = inspN?.let { id -> model.nodes.firstOrNull { it.id == id } }
-        if (im != null || inode != null) Column(Modifier.fillMaxWidth().heightIn(max = 330.dp).border(BorderStroke(1.dp, InkB)).background(Paper)) {
+        if (im != null || inode != null) Column(Modifier.fillMaxWidth().heightIn(max = if (inspBig) 620.dp else 330.dp).border(BorderStroke(1.dp, InkB)).background(Paper)) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val title = if (im != null) {
                     val len = (model.node(im.j).pos - model.node(im.i).pos).length
@@ -651,11 +681,13 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     "M${im.id} · $kind · ${im.section.name} · ${im.material.name} · ${fmt2(len)} m"
                 } else "N${inode!!.id} · (${fmt2(inode.x)}, ${fmt2(inode.y)}, ${fmt2(inode.z)}) m"
                 Text(title, color = InkB, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Pill(if (inspBig) "▾" else "▴", false) { inspBig = !inspBig }
                 Pill("✕", false) { inspM = null; inspN = null }
             }
             if (im != null) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Properties", "Forces", "Design", "3D").forEachIndexed { k, t -> Pill(t, inspTab == k) { inspTab = k; if (k >= 2 && rcc == null) runDesign() } }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Properties", "Forces", "Design", "3D", "Drawing").forEachIndexed { k, t -> Pill(t, inspTab == k) { inspTab = k; if (k >= 2 && rcc == null) runDesign()
+                        if (k == 4) rcc?.firstOrNull { it.member == im.id }?.let { openDetail(it, im) } ?: run { status = "Design the member first — Design tab" } } }
                 }
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     when (inspTab) {
