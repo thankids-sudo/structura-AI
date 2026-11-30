@@ -416,6 +416,8 @@ data class FrameModel(
     val footings: Map<Int, FootingSpec> = emptyMap(),
     /** CAD layer drawn under the frame (survey plans from LaserPlan, DXF drawings): not analysed, used for tracing and snapping. */
     val cad: List<CadEnt> = emptyList(),
+    /** RCC floor slabs on beam bays (corner nodes anti-clockwise); their load goes to the beams by the 45° rule. */
+    val slabs: List<SlabSpec> = emptyList(),
 ) {
     /** Load cases present in this model (DL is always present when self-weight is on). */
     val loadCases: Set<String>
@@ -469,3 +471,7 @@ data class CadEnt(
     val kind: CadKind, val pts: List<Vec3>, val layer: String = "0", val closed: Boolean = false,
     val r: Double = 0.0, val a0: Double = 0.0, val a1: Double = 0.0, val text: String = "", val h: Double = 0.15,
 )
+
+
+/** A floor slab on a rectangular beam bay: thickness [t] (m), live load and finishes (kN/m²), concrete grade. */
+data class SlabSpec(val id: Int, val nodes: List<Int>, val t: Double = 0.125, val live: Double = 2.0, val finishes: Double = 1.0, val fck: Double = 25.0)

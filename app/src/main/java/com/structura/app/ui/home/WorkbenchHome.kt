@@ -196,6 +196,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var combo by remember(model) { mutableStateOf(0) }
     // ---- design + validation ----
     var rcc by remember(model) { mutableStateOf<List<RccModelDesign.MemberDesign>?>(null) }
+    var slabDes by remember(model) { mutableStateOf<List<com.structura.core.fem.SlabSystem.SlabDesign>>(emptyList()) }
+    var inspS by remember { mutableStateOf<Int?>(null) }
+    var slabDialog by remember { mutableStateOf<Pair<com.structura.core.fem.ModelOps.Sel, com.structura.core.fem.SlabSpec?>?>(null) }
     var footings by remember(model) { mutableStateOf<List<com.structura.core.rcc.FoundationDesign.Result>>(emptyList()) }
     var solid by remember { mutableStateOf(false) }
     var annLevel by remember { mutableStateOf(1) }                 // 0 none · 1 node + member numbers · 2 + sections
@@ -253,7 +256,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         if (model.supports.isEmpty() || model.members.isEmpty()) { analysisError = if (model.members.isEmpty()) null else "Add supports to analyse"; return@LaunchedEffect }
         delay(450)
         try {
-            val res = withContext(Dispatchers.Default) { FrameSolver.analyseAll(model, LoadCombination.forModel(model.loadCases)) }
+            val res = withContext(Dispatchers.Default) { val lm = com.structura.core.fem.SlabSystem.withSlabLoads(model); FrameSolver.analyseAll(lm, LoadCombination.forModel(lm.loadCases)) }
             results = res
             combo = res.indices.maxByOrNull { res[it].second.maxDisplacement().second } ?: 0
         } catch (e: Exception) { analysisError = e.message ?: "analysis failed" }
@@ -266,8 +269,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             try {
                 val (r, s) = withContext(Dispatchers.Default) { RccModelDesign.design(model, res) to SteelModelCheck.check(model, res) }
                 val f = withContext(Dispatchers.Default) { RccModelDesign.designFootings(model, res) }
+                slabDes = withContext(Dispatchers.Default) { com.structura.core.fem.SlabSystem.design(model) }
                 rcc = r; steel = s; footings = f
-                validation = withContext(Dispatchers.Default) { Validation.run(model, res, r, s, f) }
+                validation = withContext(Dispatchers.Default) { Validation.run(com.structura.core.fem.SlabSystem.withSlabLoads(model), res, r, s, f, slabDes) }
                 val bad = r.count { !it.ok } + s.count { !it.ok } + f.count { !it.ok }
                 status = "Designed ${r.count { it.kind != "Column" && it.kind != "Raking" }} beams, ${r.count { it.kind == "Column" || it.kind == "Raking" }} columns, ${s.size} steel, ${f.size} footings — " + if (bad == 0) "all ✔" else "$bad ✘"
             } catch (e: Exception) { status = "Design: ${e.message}" } finally { busy = false }
@@ -285,9 +289,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     val r = rcc ?: RccModelDesign.design(model, res)
                     val st = SteelModelCheck.check(model, res)
                     val f = RccModelDesign.designFootings(model, res)
-                    val v = Validation.run(model, res, r, st, f)
-                    com.structura.core.fem.ProjectReport.build(model, res, r, st, f, v,
-                        com.structura.app.project.ProjectStore.current?.name ?: model.title, com.structura.app.project.ProjectStore.current?.engineer ?: "")
+                    val sd = com.structura.core.fem.SlabSystem.design(model)
+                    val lm = com.structura.core.fem.SlabSystem.withSlabLoads(model)
+                    val v = Validation.run(lm, res, r, st, f, sd)
+                    com.structura.core.fem.ProjectReport.build(lm, res, r, st, f, v,
+                        com.structura.app.project.ProjectStore.current?.name ?: model.title, com.structura.app.project.ProjectStore.current?.engineer ?: "", sd)
                 }
                 com.structura.app.report.PdfExport.share(context, doc)
                 status = "Report ready — ${doc.blocks.size} sections"
@@ -384,6 +390,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             }
             else -> {
                 inspN = t.node; inspM = if (t.node == null) t.member else null
+                inspS = if (t.node == null && t.member == null) t.slab else null
+                if (inspS != null && rcc == null && mode == Mode.DESIGN) runDesign()
                 if (inspM != null || inspN != null) inspTab = when (mode) { Mode.DESIGN -> 2; Mode.ANALYSE -> 1; else -> 0 }
             }
         }
@@ -463,6 +471,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             } else FrameView3D(
                 model, if (analyse) shown?.second else null, if (analyse) view else ResultView.MODEL, Modifier.fillMaxSize(), animate = true, camera = camera,
                 memberUtil = util, dark = false, mono = true, resultColors = mode == Mode.ANALYSE || mode == Mode.DESIGN,
+                legendAt = androidx.compose.ui.unit.DpOffset(16.dp, 56.dp), selectedSlab = inspS,
                 loadCase = if (mode == Mode.LOADS) loadCase else "", reveal = reveal.value,
                 doubleTapFit = mode != Mode.EDIT && mode != Mode.LOADS, onTouch = { hint = false },
                 workPlane = if (mode == Mode.EDIT) WorkPlane(plane, wpOff, snap, visible = true) else null,
@@ -536,6 +545,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                     when (o) {
                                         EditOp.DELETE -> { commit(ModelOps.delete(model, sel), "${sel.count} item(s) deleted"); sel = ModelOps.Sel() }
                                         EditOp.DESIGN -> { mode = Mode.DESIGN; if (rcc == null) runDesign() }
+                                        EditOp.SLAB -> slabDialog = sel to null
                                         else -> { opSel = sel; op = o }
                                     }
                                 } }
@@ -572,6 +582,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                             Pill(if (model.selfWeight) "Self-weight ✓" else "Self-weight ✗", model.selfWeight) { commit(model.copy(selfWeight = !model.selfWeight), "Self-weight ${if (!model.selfWeight) "on" else "off"} (IS 875-1)") }
                             Pill("Clear $loadCase", false) { commit(model.copy(nodalLoads = model.nodalLoads.filter { it.case != loadCase }, memberLoads = model.memberLoads.filter { it.case != loadCase },
                                 pointLoads = model.pointLoads.filter { it.case != loadCase }), "$loadCase loads cleared") }
+                            Pill("▦ Slabs on bays…", false) { slabDialog = com.structura.core.fem.ModelOps.Sel() to null }
                             Pill("Floor / wind / seismic ›", false) { DesignSession.studioPanel = 3; onOpen(Routes.STUDIO) }
                             Text("− = downward (global Z)", color = Grey, fontSize = 11.sp)
                         }
@@ -595,6 +606,36 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
 
         // ---------------- inspector
+        val islab = inspS?.let { id -> model.slabs.firstOrNull { it.id == id } }
+        if (islab != null && inspM == null && inspN == null) Column(Modifier.fillMaxWidth().heightIn(max = 330.dp).border(BorderStroke(1.dp, InkB)).background(Paper)) {
+            val bay = com.structura.core.fem.SlabSystem.bayOf(model, islab)
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("S${islab.id} · slab D ${fmt0(islab.t * 1000)} · " + (bay?.let { "${fmt2(it.lx)} × ${fmt2(it.ly)} m at z ${fmt2(it.z)}" } ?: "not a rectangular bay"),
+                    color = InkB, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Pill("✕", false) { inspS = null }
+            }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Kv("Loads", "self-weight ${fmt2(25 * islab.t)} + finishes ${fmt2(islab.finishes)} kN/m² (DL), live ${fmt2(islab.live)} kN/m² (LL), M${fmt0(islab.fck)}")
+                bay?.let { b -> Kv("To the beams (Cl. 24.5)", if (b.ly / b.lx > 2) "one-way: w·lx/2 on each long beam" else
+                    "short beams w·lx/3 = ${fmt2((25 * islab.t + islab.finishes + islab.live) * b.lx / 3)} kN/m, long beams w·lx/6·(3 − (lx/ly)²) = ${fmt2((25 * islab.t + islab.finishes + islab.live) * com.structura.core.fem.SlabSystem.edgeCoefficient(b.ly, b.lx, b.ly))} kN/m (characteristic)") }
+                val cont = com.structura.core.fem.SlabSystem.continuity(model, islab)
+                Kv("Edges", cont.joinToString(" · ") { if (it) "continuous" else "discontinuous" })
+                val sd = slabDes.firstOrNull { it.slab.id == islab.id }
+                if (sd != null) {
+                    Text(sd.summary, color = InkB, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    sd.result.top?.let { tp -> if (tp.spacingXNeg > 0 || tp.spacingYNeg > 0) Kv("Top steel", "φ${sd.input.barDia.toInt()} @ ${tp.spacingXNeg.toInt().takeIf { it > 0 } ?: "—"} / ${tp.spacingYNeg.toInt().takeIf { it > 0 } ?: "—"} over continuous edges") }
+                    sd.result.checks.forEach { CheckRow(it) }
+                } else Text(if (busy) "Designing…" else "Open the Design tab to design the slab", color = Grey, fontSize = 12.sp)
+                Strip(pad = false) {
+                    Pill("✎ Edit slab", false) { slabDialog = com.structura.core.fem.ModelOps.Sel() to islab }
+                    if (sd != null) Pill("Detail drawing ›", true) {
+                        DesignSession.slabInput = sd.input; DesignSession.slabResult = sd.result; DesignSession.slabContinuity = sd.continuous; DesignSession.drawingKind = "slab"
+                        onOpen(Routes.RCC_DRAWING)
+                    }
+                    Pill("🗑 Delete slab", false) { commit(model.copy(slabs = model.slabs.filter { it.id != islab.id }), "S${islab.id} deleted"); inspS = null }
+                }
+            }
+        }
         val im = inspM?.let { id -> model.members.firstOrNull { it.id == id } }
         val inode = inspN?.let { id -> model.nodes.firstOrNull { it.id == id } }
         if (im != null || inode != null) Column(Modifier.fillMaxWidth().heightIn(max = 330.dp).border(BorderStroke(1.dp, InkB)).background(Paper)) {
@@ -745,6 +786,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    slabDialog?.let { (sSel, editing) ->
+        SlabDialog(model, sSel, editing, ucs.z, onDismiss = { slabDialog = null }) { m2, msg -> commit(m2, msg); slabDialog = null }
+    }
     lpDoc?.let { doc ->
         LaserPlanDialog(doc, onDismiss = { lpDoc = null }) { o, how ->
             runCatching {
@@ -828,6 +872,50 @@ private fun num(s: String) = s.replace(',', '.').toDoubleOrNull() ?: 0.0
 /** Length in the display unit (m or ft) with the unit. */
 private fun fmtL(m: Double) = String.format(java.util.Locale.US, "%.3f %s", m / Units.len, if (Units.imperial) "ft" else "m")
 private fun showL(m: Double) = String.format(java.util.Locale.US, "%.3f", m / Units.len)
+
+@Composable
+private fun SlabDialog(model: FrameModel, sel: ModelOps.Sel, editing: com.structura.core.fem.SlabSpec?, levelZ: Double, onDismiss: () -> Unit, onApply: (FrameModel, String) -> Unit) {
+    val S = com.structura.core.fem.SlabSystem
+    var t by remember { mutableStateOf(fmt0((editing?.t ?: 0.125) * 1000)) }
+    var ll by remember { mutableStateOf((editing?.live ?: 2.0).toString()) }
+    var ff by remember { mutableStateOf((editing?.finishes ?: 1.0).toString()) }
+    var fck by remember { mutableStateOf(fmt0(editing?.fck ?: 25.0)) }
+    var scope by remember { mutableStateOf(if (!sel.isEmpty) 0 else 2) }
+    val levels = remember(model) { model.nodes.map { it.z }.sorted().fold(ArrayList<Double>()) { a, z -> if (a.isEmpty() || z - a.last() > 0.01) a += z; a } }
+    var lvl by remember { mutableStateOf(levels.lastOrNull() ?: 0.0) }
+    val bays = remember(model, scope, lvl, sel) {
+        when (scope) { 0 -> S.baysInSelection(model, sel); 1 -> S.bays(model, lvl); else -> S.bays(model) }.filter { it.z > levels.first() + 0.01 || levels.size == 1 }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (editing != null) "Slab S${editing.id}" else "Slabs on beam bays") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (editing == null) {
+                    listOf("Bays enclosed by the selection", "All bays at one level", "All bays above the lowest level").forEachIndexed { k, l ->
+                        Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.RadioButton(scope == k, { scope = k }); Text(l, fontSize = 13.sp) } }
+                    if (scope == 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        levels.forEach { z -> androidx.compose.material3.FilterChip(kotlin.math.abs(z - lvl) < 0.01, { lvl = z }, { Text("z ${fmt2(z)}") }) } }
+                    Text("${bays.size} rectangular bay(s) found (four beams, corner nodes, horizontal).", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                @Composable fun f(l: String, v: String, set: (String) -> Unit) = androidx.compose.material3.OutlinedTextField(v, set, label = { Text(l) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                f("Thickness D (mm) — l/d per Cl. 24.1 (two-way ≈ lx/35 … lx/40)", t) { t = it }
+                f("Live load (kN/m²) — IS 875-2 Table 1: residential 2.0, office 2.5–4.0, roof 1.5", ll) { ll = it }
+                f("Finishes (kN/m²) — floor finish ≈ 1.0", ff) { ff = it }
+                f("Concrete grade fck (MPa)", fck) { fck = it }
+                Text("Slab self-weight 25·D + finishes go to the beams as DL and the live load as LL by the 45° rule (IS 456 Cl. 24.5). Each slab is designed to Annex D with its edge condition from the neighbouring slabs.", color = Grey, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            val tt = num(t).coerceAtLeast(75.0) / 1000; val l = num(ll); val fi = num(ff); val fc = num(fck).takeIf { it > 0 } ?: 25.0
+            if (editing != null) onApply(model.copy(slabs = model.slabs.map { if (it.id == editing.id) it.copy(t = tt, live = l, finishes = fi, fck = fc) else it }), "S${editing.id} updated")
+            else if (bays.isEmpty()) onDismiss()
+            else onApply(S.addSlabs(model, bays, tt, l, fi, fc), "${bays.size} slab(s) added, D ${fmt0(tt * 1000)} mm, LL ${fmt2(l)} kN/m²")
+        }) { Text(if (editing != null) "Apply" else "Add slabs") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
 
 @Composable
 private fun LaserPlanDialog(doc: com.structura.core.plan.LaserPlanImport.Doc, onDismiss: () -> Unit, onApply: (com.structura.core.plan.LaserPlanImport.Options, Int) -> Unit) {
@@ -1061,7 +1149,7 @@ enum class DrawTool(val label: String, val hint: String) {
 /** Operations on the Workbench selection. */
 enum class EditOp(val label: String) {
     MOVE("⇄ Move"), COPY("⧉ Copy"), MIRROR("⇋ Mirror"), ROTATE("⟲ Rotate"), DELETE("🗑 Delete"), SECTION("▭ Section"),
-    ROLE("◫ Role"), RELEASE("◦ Releases"), SUPPORT("▲ Support"), FOOTING("▦ Footing"), LOAD("↓ Load"), WALL("🧱 Wall load"),
+    SLAB("▦ Slab"), ROLE("◫ Role"), RELEASE("◦ Releases"), SUPPORT("▲ Support"), FOOTING("▦ Footing"), LOAD("↓ Load"), WALL("🧱 Wall load"),
     SPLIT("⫶ Divide"), DESIGN("Design ✔")
 }
 

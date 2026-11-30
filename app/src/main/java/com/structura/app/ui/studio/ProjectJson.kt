@@ -54,6 +54,7 @@ object ProjectJson {
             JSONObject().put("id", it.id).put("nodes", JSONArray(it.nodes)).put("t", it.t).put("E", it.e).put("G", it.g)
                 .put("nu", it.nu).put("gamma", it.gamma).put("pressure", it.pressure).put("case", it.case).put("name", it.name)
         }))
+        o.put("slabs", JSONArray(m.slabs.map { sl -> JSONObject().put("id", sl.id).put("n", JSONArray(sl.nodes)).put("t", sl.t).put("ll", sl.live).put("ff", sl.finishes).put("fck", sl.fck) }))
         o.put("cad", JSONArray(m.cad.map { e ->
             JSONObject().put("k", e.kind.name).put("l", e.layer).put("c", e.closed).put("r", e.r).put("a0", e.a0).put("a1", e.a1).put("t", e.text).put("h", e.h)
                 .put("p", JSONArray(e.pts.map { JSONArray(listOf(it.x, it.y, it.z)) }))
@@ -96,6 +97,10 @@ object ProjectJson {
                     s.optJSONArray("inclination")?.let { k -> (0 until 3).map { k.getDouble(it) } })
             },
             planeXZ = o.optBoolean("planeXZ", false),
+            slabs = o.optJSONArray("slabs")?.let { arr -> (0 until arr.length()).mapNotNull { k -> runCatching {
+                val e = arr.getJSONObject(k); val n = e.getJSONArray("n")
+                com.structura.core.fem.SlabSpec(e.getInt("id"), (0 until n.length()).map { n.getInt(it) }, e.optDouble("t", 0.125), e.optDouble("ll", 2.0), e.optDouble("ff", 1.0), e.optDouble("fck", 25.0))
+            }.getOrNull() } } ?: emptyList(),
             cad = o.optJSONArray("cad")?.let { arr -> (0 until arr.length()).mapNotNull { k -> runCatching {
                 val e = arr.getJSONObject(k); val ps = e.getJSONArray("p")
                 com.structura.core.fem.CadEnt(com.structura.core.fem.CadKind.valueOf(e.getString("k")),

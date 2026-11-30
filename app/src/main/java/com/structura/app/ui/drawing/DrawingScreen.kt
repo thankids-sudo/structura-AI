@@ -72,6 +72,7 @@ fun DrawingScreen(onBack: () -> Unit) {
         if (S.beamInput != null && S.beamResult != null) "beam" else null,
         if (S.columnInput != null && S.columnResult != null) "column" else null,
         if (S.footingInput != null && S.footingResult != null) "footing" else null,
+        if (S.slabInput != null && S.slabResult != null) "slab" else null,
     )
     var kind by remember { mutableStateOf(S.drawingKind.takeIf { it in kinds } ?: kinds.firstOrNull() ?: "") }
     val drawing = remember(kind) {
@@ -79,6 +80,7 @@ fun DrawingScreen(onBack: () -> Unit) {
             "beam" -> BeamDetailer.detail(S.beamInput!!, S.beamResult!!)
             "column" -> com.structura.core.drawing.ColumnDetailer.detail(S.columnInput!!, S.columnResult!!)
             "footing" -> com.structura.core.drawing.FootingDetailer.detail(S.footingInput!!, S.footingResult!!)
+            "slab" -> com.structura.core.drawing.SlabDetailer.detail(S.slabInput!!, S.slabResult!!, S.slabContinuity)
             else -> null
         }
     }
@@ -87,6 +89,7 @@ fun DrawingScreen(onBack: () -> Unit) {
             "beam" -> com.structura.core.rcc.MemberReports.beam(S.beamInput!!, S.beamResult!!)
             "column" -> com.structura.core.rcc.MemberReports.column(S.columnInput!!, S.columnResult!!)
             "footing" -> com.structura.core.rcc.MemberReports.footing(S.footingInput!!, S.footingResult!!)
+            "slab" -> com.structura.core.rcc.MemberReports.slab(S.slabInput!!, S.slabResult!!, S.slabContinuity)
             else -> null
         }
     }
@@ -118,7 +121,7 @@ fun DrawingScreen(onBack: () -> Unit) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("No designed element yet.", style = MaterialTheme.typography.titleMedium)
                     Text("Design a beam, column or footing — the detail drawing, DXF and PDF report appear here:")
-                    Text("• RCC ▸ Beam / Column / Isolated footing, then ‘Design’.")
+                    Text("• RCC ▸ Beam / Column / Slab / Isolated footing, then ‘Design’.")
                     Text("• Main space ▸ Design tab ▸ tap a member (or a support node) ▸ ‘Detail drawing ›’.")
                 }
             } else {

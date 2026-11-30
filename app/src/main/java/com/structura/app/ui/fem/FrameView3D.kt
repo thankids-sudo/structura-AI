@@ -142,7 +142,7 @@ enum class Plane(val label: String) { XY("XY (plan)"), XZ("XZ (front)"), YZ("YZ 
 data class WorkPlane(val plane: Plane = Plane.XY, val offset: Double = 0.0, val snap: Double = 1.0, val visible: Boolean = true)
 
 /** What a tap hit: nearest node / member within reach, and the snapped point on the work plane. */
-data class TapInfo(val node: Int?, val member: Int?, val planePoint: Vec3?, val panel: Int? = null, val dim: DimSeg? = null)
+data class TapInfo(val node: Int?, val member: Int?, val planePoint: Vec3?, val panel: Int? = null, val dim: DimSeg? = null, val slab: Int? = null)
 
 /** One segment of a grid dimension chain: the bay between grid lines [from] and [to] along [axis], drawn from [a] to [b]. */
 data class DimSeg(val axis: Char, val from: Double, val to: Double, val a: Vec3, val b: Vec3)
@@ -262,7 +262,13 @@ fun FrameView3D(
     annotations: Annotations = Annotations(),
     /** Results in colour (deformation heat map, red / blue force diagrams, utilisation green → red) even in the B&W look. */
     resultColors: Boolean = false,
+    /** Where the colour legend goes (top-left offset); null = top-right corner. */
+    legendAt: androidx.compose.ui.unit.DpOffset? = null,
+    /** Slab ids to highlight. */
+    selectedSlab: Int? = null,
 ) {
+    val legendPx = legendAt?.let { with(androidx.compose.ui.platform.LocalDensity.current) { Offset(it.x.toPx(), it.y.toPx()) } }
+    legendPos = legendPx
     viewDark = dark && !mono
     val annState by rememberUpdatedState(annotations)
     viewMono = mono && !resultColors
@@ -336,12 +342,15 @@ fun FrameView3D(
                     val panelHit = if (nodeHit != null || memberHit != null) null else m.panels.firstOrNull { p ->
                         pointInPolygon(tap, p.nodes.map { pj.screen(m.node(it).pos) })
                     }?.id
+                    val slabHit = if (nodeHit != null || memberHit != null) null else m.slabs.firstOrNull { sl ->
+                        sl.nodes.all { id -> m.nodes.any { it.id == id } } && pointInPolygon(tap, sl.nodes.map { pj.screen(m.node(it).pos) })
+                    }?.id
                     val pp = wp?.let { w ->
                         pj.onPlane(tap, w.plane, w.offset)?.let { p ->
                             Vec3(snap(p.x, w.snap), snap(p.y, w.snap), snap(p.z, w.snap))
                         }
                     }
-                    info(TapInfo(nodeHit, memberHit, pp, panelHit))
+                    info(TapInfo(nodeHit, memberHit, pp, panelHit, slab = slabHit))
                 }
             },
     ) {
@@ -350,6 +359,17 @@ fun FrameView3D(
             val modelSize = pj.modelSize
             workPlane?.takeIf { it.visible }?.let { grid(pj, model, it) }
             if (annotations.cad && model.cad.isNotEmpty()) drawCad(pj, model)
+            // floor slabs: light fill, outline, label
+            for (sl in model.slabs) {
+                if (sl.nodes.any { id -> model.nodes.none { it.id == id } }) continue
+                val pts = sl.nodes.map { pj.screen(model.node(it).pos) }
+                val path = androidx.compose.ui.graphics.Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
+                val sel = sl.id == selectedSlab
+                drawPath(path, Color(0xFF9E9E9E).copy(alpha = if (sel) 0.45f else 0.16f))
+                if (sel) drawPath(path, Color.Black, style = Stroke(3f))
+                val c = pts.reduce { a, b -> a + b } / pts.size.toFloat()
+                drawIntoCanvas { it.nativeCanvas.drawText("S${sl.id} · ${(sl.t * 1000).toInt()}", c.x - 30f, c.y, Paint().apply { textSize = 20f; isAntiAlias = true; color = android.graphics.Color.DKGRAY }) }
+            }
             axesTriad(pj)
 
             val faded = view != ResultView.MODEL
@@ -616,9 +636,11 @@ private fun DrawScope.drawArrow(from: Offset, to: Offset, c: Color, w: Float) {
     drawLine(c, to, to - u * h - n * (h * 0.5f), w)
 }
 
+private var legendPos: Offset? = null
+
 private fun DrawScope.utilLegend() {
-    val x0 = size.width - 150f
-    val y0 = 16f
+    val x0 = legendPos?.x ?: (size.width - 150f)
+    val y0 = legendPos?.y ?: 16f
     for (k in 0 until 20) drawRect(shade(k / 19f), Offset(x0 + k * 6f, y0), Size(6f, 14f))
     drawRect(Color(0xFFD50000), Offset(x0 + 124f, y0), Size(14f, 14f))
     val paint = Paint().apply { textSize = 22f; isAntiAlias = true; color = if (viewDark) android.graphics.Color.LTGRAY else android.graphics.Color.DKGRAY }
@@ -629,8 +651,8 @@ private fun DrawScope.utilLegend() {
 }
 
 private fun DrawScope.legend(maxD: Double) {
-    val x0 = size.width - 150f
-    val y0 = 16f
+    val x0 = legendPos?.x ?: (size.width - 150f)
+    val y0 = legendPos?.y ?: 16f
     for (k in 0 until 20) drawRect(shade(k / 19f), Offset(x0 + k * 6f, y0), Size(6f, 14f))
     val paint = Paint().apply { textSize = 22f; isAntiAlias = true; color = if (viewDark) android.graphics.Color.LTGRAY else android.graphics.Color.DKGRAY }
     drawIntoCanvas {

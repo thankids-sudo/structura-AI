@@ -18,7 +18,7 @@ object ProjectReport {
     fun build(
         model: FrameModel, results: List<Pair<LoadCombination, FrameResults>>, rcc: List<RccModelDesign.MemberDesign>,
         steel: List<SteelModelCheck.MemberCheck>, footings: List<FoundationDesign.Result>, validation: Validation.Report,
-        project: String = model.title, engineer: String = "",
+        project: String = model.title, engineer: String = "", slabs: List<SlabSystem.SlabDesign> = emptyList(),
     ): ReportDoc {
         val base = FemReportDoc.build(model, results, steel, ResultCheck.review(model, results))
         val rb = ReportDoc.Builder("", "")
@@ -51,6 +51,14 @@ object ProjectReport {
             rb.table(listOf("Member", "Section", "Grade", "Governing combination", "η", ""),
                 steel.sortedBy { it.member }.map { listOf("M${it.member}", it.section, it.grade, it.combination, f2(it.utilisation), if (it.ok) "✔" else "✘") })
         }
+        if (slabs.isNotEmpty()) {
+            rb.h("Slab schedule (IS 456 Annex D, Cl. 24.5 load to beams)")
+            rb.table(listOf("Slab", "lx × ly (m)", "D (mm)", "Type / edges", "wu (kN/m²)", "Short span", "Long span", ""),
+                slabs.sortedBy { it.slab.id }.map { d ->
+                    listOf("S${d.slab.id}", "${f2(d.bay.lx)} × ${f2(d.bay.ly)}", f0(d.slab.t * 1000), if (d.input.twoWay) d.input.edgeCase.label else "one-way",
+                        f2(d.result.wu), "φ${f0(d.input.barDia)} @ ${f0(d.result.spacingX)}", "φ${f0(d.input.barDia)} @ ${f0(d.result.spacingY)}", if (d.ok) "✔" else "✘")
+                }, listOf(0.5f, 1f, 0.6f, 2f, 0.7f, 1f, 1f, 0.3f))
+        }
         if (footings.isNotEmpty()) {
             rb.h("Footing schedule (IS 456 Cl. 34)")
             rb.table(listOf("Node", "Type", "L × B (m)", "D (mm)", "Pu (kN)", "Bottom ∥ L", "Bottom ∥ B", "Top", "Concrete (m³)", ""),
@@ -64,6 +72,7 @@ object ProjectReport {
         rb.h("Element checks")
         for (d in rcc.sortedBy { it.member }) { rb.p("M${d.member} — ${d.summary}"); rb.checks(d.checks) }
         for (s in steel.sortedBy { it.member }) { rb.p("M${s.member} — steel ${s.section} ${s.grade}, η ${f2(s.utilisation)} (${s.combination})"); rb.checks(s.result.checks) }
+        for (d in slabs.sortedBy { it.slab.id }) { rb.p("Slab ${d.summary}"); rb.checks(d.result.checks) }
         for (f in footings.sortedBy { it.node }) { rb.p("Footing N${f.node} — ${f.summary}"); rb.steps(f.steps); rb.checks(f.checks) }
         rb.h("Validation")
         rb.table(listOf("", "Topic", "Finding", "Clause"), validation.items.map { v ->

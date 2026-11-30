@@ -59,6 +59,7 @@ object ModelOps {
                 if (model.supports.none { it.node == n }) model = model.copy(supports = model.supports + sp.copy(node = n),
                     footings = m.footings[sp.node]?.let { f -> model.footings + (n to f.copy(partner = null)) } ?: model.footings)
             }
+            for (sl in m.slabs.filter { sl -> sl.nodes.all { it in map } }) model = model.copy(slabs = model.slabs + sl.copy(id = (model.slabs.maxOfOrNull { it.id } ?: 0) + 1, nodes = sl.nodes.map { map.getValue(it) }))
             last = Sel(s.nodes.map { map.getValue(it) }.toSet(), newMembers.toSet())
         }
         return merge(model) to last
@@ -95,9 +96,9 @@ object ModelOps {
 
     /** Drops roles / footings that refer to deleted members / unsupported nodes. */
     fun tidy(m: FrameModel): FrameModel {
-        val ids = m.members.map { it.id }.toSet(); val sup = m.supports.map { it.node }.toSet()
-        return if (m.roles.keys.all { it in ids } && m.footings.keys.all { it in sup }) m
-        else m.copy(roles = m.roles.filterKeys { it in ids }, footings = m.footings.filterKeys { it in sup })
+        val ids = m.members.map { it.id }.toSet(); val sup = m.supports.map { it.node }.toSet(); val ns = m.nodes.map { it.id }.toSet()
+        return if (m.roles.keys.all { it in ids } && m.footings.keys.all { it in sup } && m.slabs.all { sl -> sl.nodes.all { it in ns } }) m
+        else m.copy(roles = m.roles.filterKeys { it in ids }, footings = m.footings.filterKeys { it in sup }, slabs = m.slabs.filter { sl -> sl.nodes.all { it in ns } })
     }
 
     fun setRole(m: FrameModel, members: Set<Int>, role: MemberRole) =
@@ -152,6 +153,7 @@ object ModelOps {
             memberLoads = m.memberLoads.filter { it.member in alive }, pointLoads = m.pointLoads.filter { it.member in alive },
             panels = m.panels.map { p -> p.copy(nodes = p.nodes.map { map.getValue(it) }) },
             roles = m.roles.filterKeys { it in alive },
+            slabs = m.slabs.map { sl -> sl.copy(nodes = sl.nodes.map { map.getValue(it) }) }.filter { it.nodes.toSet().size == 4 },
             footings = m.footings.entries.associate { (n, f) -> map.getValue(n) to f.copy(partner = f.partner?.let { map[it] }) },
         )
     }
@@ -205,6 +207,7 @@ object ModelOps {
             planeXZ = base.planeXZ && add.planeXZ && base.nodes.isEmpty(),
             roles = base.roles + add.roles.mapKeys { it.key + m0 },
             cad = base.cad + add.cad.map { e -> e.copy(pts = e.pts.map { it + offset }) },
+            slabs = base.slabs + add.slabs.map { sl -> sl.copy(id = sl.id + (base.slabs.maxOfOrNull { it.id } ?: 0), nodes = sl.nodes.map { it + n0 }) },
             footings = base.footings + add.footings.entries.associate { (n, f) -> n + n0 to f.copy(partner = f.partner?.let { it + n0 }) },
         )
         val merged = merge(joined)

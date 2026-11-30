@@ -184,6 +184,11 @@ fun SlabScreen(onBack: () -> Unit) = RccScaffold("RCC Slab — IS 456", onBack) 
             )
         } ?: if (inp.type == SlabType.TWO_WAY_SS) listOf("Table 27: corners free to lift, no torsion steel. Choose Table 26 for slabs cast with beams.") else emptyList()),
         r.checks, r.steps)
+        DesignSession.slabInput = inp; DesignSession.slabResult = r
+        val cont = remember(inp) { if (inp.twoWay && inp.type == com.structura.core.rcc.SlabType.TWO_WAY_RESTRAINED)
+            listOf(inp.edgeCase.discShort < 1, inp.edgeCase.discLong < 1, inp.edgeCase.discShort < 2, inp.edgeCase.discLong < 2) else List(4) { false } }
+        DesignSession.slabContinuity = cont
+        DetailAndReport(remember(inp, r) { com.structura.core.drawing.SlabDetailer.detail(inp, r, cont) }) { com.structura.core.rcc.MemberReports.slab(inp, r, cont) }
         BbsTable(BarBendingSchedule.slab(inp, r), "slab")
     }
 }

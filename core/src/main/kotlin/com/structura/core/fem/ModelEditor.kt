@@ -102,6 +102,7 @@ object ModelEditor {
             members = m.members.filter { it.id !in gone },
             supports = m.supports.filter { it.node != id },
             footings = m.footings - id,
+            slabs = m.slabs.filter { id !in it.nodes },
             roles = m.roles - gone,
             nodalLoads = m.nodalLoads.filter { it.node != id },
             memberLoads = m.memberLoads.filter { it.member !in gone },

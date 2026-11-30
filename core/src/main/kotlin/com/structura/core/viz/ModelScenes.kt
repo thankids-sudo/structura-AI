@@ -77,6 +77,14 @@ object ModelScenes {
         cols.forEach { body(it) }
         sb.stage("Beams")
         beams.forEach { body(it) }
+        if (!detail && model.slabs.isNotEmpty()) {
+            sb.stage("Slabs")
+            for (sl in model.slabs) {
+                val b = com.structura.core.fem.SlabSystem.bayOf(model, sl) ?: continue
+                sb.solid(Solids.box((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.z - sl.t + 0.0, b.z, b.x1 - b.x0, b.y1 - b.y0), Mat.CONCRETE)
+                sb.label(V((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.z + 0.05), "S${sl.id} D${(sl.t * 1000).toInt()}")
+            }
+        }
         if (!detail && model.panels.isNotEmpty()) {
             sb.stage("Slabs")
             for (p in model.panels) {

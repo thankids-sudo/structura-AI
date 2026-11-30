@@ -62,6 +62,26 @@ object MemberReports {
         return rb.build()
     }
 
+    fun slab(inp: SlabInput, res: SlabResult, continuous: List<Boolean> = List(4) { false }, title: String = "RCC slab"): ReportDoc {
+        val dwg = com.structura.core.drawing.SlabDetailer.detail(inp, res, continuous)
+        val rb = ReportDoc.Builder("$title ${f2(inp.lx)} × ${f2(inp.ly)} m, D ${f0(inp.thickness)} — design and detail", "IS 456:2000 · Annex D · Cl. 24, 26")
+        rb.h("1. Data").kv(
+            "Panel" to "${f2(inp.lx)} × ${f2(inp.ly)} m (ly/lx ${f2(inp.ly / inp.lx)}), ${inp.type.label}" + if (inp.twoWay) ", ${inp.edgeCase.label}" else "",
+            "Thickness / cover" to "${f0(inp.thickness)} mm / ${f0(inp.clearCover)} mm",
+            "Loads" to "self-weight ${f2(25 * inp.thickness / 1000)} + finishes ${f2(inp.finishes)} + live ${f2(inp.liveLoad)} kN/m² → wu ${f2(res.wu)} kN/m²",
+            "Materials" to "M${f0(inp.fck)}, Fe${f0(inp.fy)}",
+            "Steel" to "φ${f0(inp.barDia)} @ ${f0(res.spacingX)} (short), @ ${f0(res.spacingY)} (long)",
+        )
+        rb.h("2. Calculation").steps(res.steps)
+        rb.h("3. Checks").checks(res.checks)
+        rb.p("Result: " + if (res.isSafe) "the slab is adequate." else "revise the slab.")
+        rb.h("4. Detail drawing")
+        DrawingFigure.all(dwg).forEach { rb.fig(it) }
+        rb.steps(DrawingFigure.notes(dwg))
+        bbs(rb, BarBendingSchedule.slab(inp, res))
+        return rb.build()
+    }
+
     fun beam(inp: BeamInput, res: BeamResult, title: String = "RCC beam"): ReportDoc {
         val dwg = BeamDetailer.detail(inp, res)
         val rb = ReportDoc.Builder("$title ${f0(inp.widthB)} × ${f0(inp.overallDepthD)} — design and detail", "IS 456:2000 · Cl. 23.2, 26, 38, 40, 41")

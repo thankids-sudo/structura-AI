@@ -17,7 +17,10 @@ object DesignSession {
     var columnResult: com.structura.core.rcc.ColumnResult? = null
     var footingInput: com.structura.core.rcc.FootingInput? = null
     var footingResult: com.structura.core.rcc.FootingResult? = null
-    /** Which detail the drawing screen opens with: "beam", "column" or "footing". */
+    var slabInput: com.structura.core.rcc.SlabInput? = null
+    var slabResult: com.structura.core.rcc.SlabResult? = null
+    var slabContinuity: List<Boolean> = List(4) { false }
+    /** Which detail the drawing screen opens with: "beam", "column", "footing" or "slab". */
     var drawingKind = "beam"
 
     /** Values handed over from the FEM screen to the beam designer (mm, m, kN·m, kN). */
