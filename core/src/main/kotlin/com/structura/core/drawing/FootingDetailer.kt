@@ -73,7 +73,9 @@ object FootingDetailer {
             "2. SBC ${inp.sbc.toInt()} kN/m² assumed — confirm from the soil investigation; service qmax ${String.format(java.util.Locale.US, "%.1f", res.qMaxService)} kN/m².",
             "3. Effective depth d = ${res.d.toInt()} mm checked for flexure, one-way shear and punching shear (Cl. 34.2.4, 31.6).",
             "4. Bars spaced ≤ min(3d, 300) (Cl. 26.3.3(b)); bars developed beyond the column face (Cl. 34.2.4.3); legs turned up at the ends.",
-            "5. Column starter bars rest on the mesh with 300 mm bends; dowel length ≥ Ld in compression (Cl. 34.4).",
+            "5. Column starter bars rest on the mesh with 300 mm (≥ 12φ) 90° legs; dowel length ≥ Ld in compression (Cl. 34.4), e.g. φ16: ${com.structura.core.rcc.Sp34.ld(16.0, inp.fck, inp.fy, true).toInt()} mm.",
+            "6. SP 34: ≥ 2 locating hoops inside the footing; first column lap above the plinth in the middle half of the storey (IS 13920 Cl. 7.2.1), hoops ≤ 150 over the lap.",
+            "7. SP 34: mesh bars ≥ 10 mm, end legs turned up to the top cover; Ld of mesh φ${inp.barDia.toInt()} = ${com.structura.core.rcc.Sp34.ld(inp.barDia, inp.fck, inp.fy).toInt()} mm from the column face (Cl. 26.2.1).",
         ).forEachIndexed { k, line -> nv.text(0.0, -k * txt * 1.7, if (k == 0) txt * 1.1 else txt * 0.85, line) }
         return dwg
     }

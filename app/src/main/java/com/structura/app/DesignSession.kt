@@ -13,6 +13,11 @@ import java.io.File
 object DesignSession {
     var beamInput: BeamInput? = null
     var beamResult: BeamResult? = null
+    /** SP 34 joint / hogging data for a beam opened from the main space; used only while [beamDetailFor] is the current input. */
+    var beamOptions: com.structura.core.drawing.BeamDetailer.Options = com.structura.core.drawing.BeamDetailer.Options()
+    var beamDetailFor: BeamInput? = null
+    fun beamOpt(): com.structura.core.drawing.BeamDetailer.Options =
+        if (beamDetailFor != null && beamDetailFor === beamInput) beamOptions else com.structura.core.drawing.BeamDetailer.Options()
     var columnInput: com.structura.core.rcc.ColumnInput? = null
     var columnResult: com.structura.core.rcc.ColumnResult? = null
     var footingInput: com.structura.core.rcc.FootingInput? = null

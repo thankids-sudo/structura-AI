@@ -82,8 +82,8 @@ object MemberReports {
         return rb.build()
     }
 
-    fun beam(inp: BeamInput, res: BeamResult, title: String = "RCC beam"): ReportDoc {
-        val dwg = BeamDetailer.detail(inp, res)
+    fun beam(inp: BeamInput, res: BeamResult, title: String = "RCC beam", opt: BeamDetailer.Options = BeamDetailer.Options()): ReportDoc {
+        val dwg = BeamDetailer.detail(inp, res, opt)
         val rb = ReportDoc.Builder("$title ${f0(inp.widthB)} × ${f0(inp.overallDepthD)} — design and detail", "IS 456:2000 · Cl. 23.2, 26, 38, 40, 41")
         rb.h("1. Data").kv(
             "Section" to "${f0(inp.widthB)} × ${f0(inp.overallDepthD)} mm, cover ${f0(inp.clearCover)} mm",
@@ -96,7 +96,8 @@ object MemberReports {
         rb.h("3. Checks").checks(res.checks)
         rb.h("4. Detail drawing")
         DrawingFigure.all(dwg).forEach { rb.fig(it) }
-        bbs(rb, BarBendingSchedule.beam(inp, res))
+        rb.h("5. Detailing — SP 34 / IS 13920").steps(DrawingFigure.notes(dwg))
+        bbs(rb, BarBendingSchedule.beam(inp, res, opt.supportWidth, "Beam", opt.endA, opt.endB, opt.topAtSupport, opt.ductile))
         return rb.build()
     }
 }

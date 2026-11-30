@@ -83,6 +83,9 @@ object SlabDetailer {
             "3. ${if (inp.twoWay) "Coefficients IS 456 Annex D, ${inp.edgeCase.label}" else "One-way slab: distribution steel 0.12 % (Cl. 26.5.2.1)"}.",
             "4. Bar spacing ≤ min(3d, 300) main, ≤ min(5d, 450) distribution (Cl. 26.3.3(b)); top bars over continuous supports to 0.3·lx.",
             "5. Corner torsion mats at corners with both edges discontinuous (Annex D-1.8, D-1.9); none where edges are continuous (D-1.10).",
+            "6. SP 34 Section 9: bottom bars run into the supporting beams to the beam centre line (≥ Ld/3, Cl. 26.2.3.3(c)); at most alternate bottom bars stopped at 0.1·l (end) / 0.15·l (interior).",
+            "7. SP 34 / Annex D-1.7: top bars at discontinuous (beam-supported) edges, 50 % of midspan steel, to 0.1·l; top bars over continuous edges to 0.3·l on each side.",
+            "8. Slab bars pass over / inside the beam top bars; cover to slab bars ${c.toInt()} mm; chairs @ 1 m to hold top bars (SP 34).",
         ).forEachIndexed { k, line -> nv.text(0.0, -k * txt * 1.7, if (k == 0) txt * 1.1 else txt * 0.85, line) }
         return dwg
     }

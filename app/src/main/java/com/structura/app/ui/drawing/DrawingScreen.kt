@@ -77,7 +77,7 @@ fun DrawingScreen(onBack: () -> Unit) {
     var kind by remember { mutableStateOf(S.drawingKind.takeIf { it in kinds } ?: kinds.firstOrNull() ?: "") }
     val drawing = remember(kind) {
         when (kind) {
-            "beam" -> BeamDetailer.detail(S.beamInput!!, S.beamResult!!)
+            "beam" -> BeamDetailer.detail(S.beamInput!!, S.beamResult!!, S.beamOpt())
             "column" -> com.structura.core.drawing.ColumnDetailer.detail(S.columnInput!!, S.columnResult!!)
             "footing" -> com.structura.core.drawing.FootingDetailer.detail(S.footingInput!!, S.footingResult!!)
             "slab" -> com.structura.core.drawing.SlabDetailer.detail(S.slabInput!!, S.slabResult!!, S.slabContinuity)
@@ -86,7 +86,7 @@ fun DrawingScreen(onBack: () -> Unit) {
     }
     val report = {
         when (kind) {
-            "beam" -> com.structura.core.rcc.MemberReports.beam(S.beamInput!!, S.beamResult!!)
+            "beam" -> com.structura.core.rcc.MemberReports.beam(S.beamInput!!, S.beamResult!!, opt = S.beamOpt())
             "column" -> com.structura.core.rcc.MemberReports.column(S.columnInput!!, S.columnResult!!)
             "footing" -> com.structura.core.rcc.MemberReports.footing(S.footingInput!!, S.footingResult!!)
             "slab" -> com.structura.core.rcc.MemberReports.slab(S.slabInput!!, S.slabResult!!, S.slabContinuity)

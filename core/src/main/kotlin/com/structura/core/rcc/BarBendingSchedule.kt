@@ -28,29 +28,74 @@ data class BbsRow(
 object BarBendingSchedule {
     private fun r10(v: Double) = ceil(v / 10) * 10
 
-    fun beam(inp: BeamInput, res: BeamResult, supportWidth: Double = 230.0, name: String = "Beam"): List<BbsRow> {
+    /**
+     * Beam BBS detailed per SP 34 (see [Sp34]): continuing and curtailed bottom bars, hangers, extra top bars over the
+     * supports to 0.15 l / 0.25 l, exterior-joint anchorage Ld + 10φ − 8φ with a 90° leg, links with 2d hinge zones.
+     * An interior (continuous) end is cut at the support centre line — the adjoining span's bars carry on.
+     */
+    fun beam(
+        inp: BeamInput, res: BeamResult, supportWidth: Double = 230.0, name: String = "Beam",
+        endA: Sp34.End? = null, endB: Sp34.End? = null, topAtSupport: BarArrangement? = null, ductile: Boolean? = null,
+    ): List<BbsRow> {
         val cantilever = inp.support == com.structura.core.codes.IS456.Support.CANTILEVER
         val clear = if (cantilever) inp.effectiveSpan else inp.effectiveSpan - supportWidth
         val lt = if (cantilever) supportWidth + clear else clear + 2 * supportWidth
         val c = inp.clearCover
         val rows = ArrayList<BbsRow>()
         val m = res.tensionBars
-        val leg = 12 * m.dia
-        val mainLen = r10(lt - 2 * c + 2 * leg - 2 * 2 * m.dia)
-        rows += BbsRow(name, "A", if (cantilever) "Main top bars (tension)" else "Main bottom bars", m.dia, m.count, "⌐¬ (90° legs both ends)",
-            mainLen, "L − 2c + 2×12φ − 2×2φ = ${lt.toInt()} − ${(2 * c).toInt()} + ${(2 * leg).toInt()} − ${(4 * m.dia).toInt()}")
-        val top = res.compressionBars ?: BarArrangement(2, inp.compBarDia)
-        val topLen = r10(lt - 2 * c + 2 * 12 * top.dia - 2 * 2 * top.dia)
-        rows += BbsRow(name, "B", if (res.compressionBars != null) "Compression bars" else "Hanger bars", top.dia, top.count, "⌐¬ (90° legs both ends)",
-            topLen, "L − 2c + 2×12φ − 2×2φ")
         val sv = res.stirrupSpacing ?: 150.0
         val a = inp.widthB - 2 * c - inp.stirrupDia     // c/c of stirrup legs
         val bb = inp.overallDepthD - 2 * c - inp.stirrupDia
-        val stirLen = r10(2 * (a + bb) + 2 * 10 * inp.stirrupDia - 3 * 2 * inp.stirrupDia - 2 * 3 * inp.stirrupDia)
-        val zone = if (cantilever) lt - supportWidth - 50 - c else lt - 2 * supportWidth - 100
-        val n = (ceil(zone / sv) + 1).toInt()
-        rows += BbsRow(name, "C", "${inp.stirrupLegs}-legged stirrups @ ${sv.toInt()} c/c", inp.stirrupDia, n, "▭ with 135° hooks",
-            stirLen, "2(a + b) + 2×10φ − 3×2φ − 2×3φ, a = ${a.toInt()}, b = ${bb.toInt()}")
+        val stirLen = r10(2 * (a + bb) + 2 * Sp34.hookExtension(inp.stirrupDia) - 3 * 2 * inp.stirrupDia - 2 * 3 * inp.stirrupDia)
+        val stirFormula = "2(a + b) + 2×max(10φ, 75) − 3×2φ − 2×3φ, a = ${a.toInt()}, b = ${bb.toInt()}"
+        if (cantilever) {
+            val leg = 12 * m.dia
+            val anchor = Sp34.ld(m.dia, inp.fck, inp.fy)
+            rows += BbsRow(name, "A", "Main top bars (tension), Ld ${anchor.toInt()} into support", m.dia, m.count, "⌐ (90° leg at the tip)",
+                r10(clear - c + anchor + leg - 2 * m.dia), "clear − c + Ld + 12φ − 2φ")
+            val top = res.compressionBars ?: BarArrangement(2, inp.compBarDia)
+            rows += BbsRow(name, "B", "Bottom bars", top.dia, top.count, "— straight", r10(lt - 2 * c), "L − 2c")
+            val n = (ceil((clear - 50 - c) / sv) + 1).toInt()
+            rows += BbsRow(name, "C", "${inp.stirrupLegs}-legged stirrups @ ${sv.toInt()} c/c", inp.stirrupDia, n, "▭ with 135° hooks", stirLen, stirFormula)
+            return rows
+        }
+        val defEnd = if (inp.support == com.structura.core.codes.IS456.Support.CONTINUOUS) Sp34.End.INTERIOR else Sp34.End.SIMPLE
+        val eA = endA ?: defEnd; val eB = endB ?: defEnd
+        val duct = ductile ?: (inp.support == com.structura.core.codes.IS456.Support.CONTINUOUS || eA == Sp34.End.EXTERIOR || eB == Sp34.End.EXTERIOR)
+        val hang = res.compressionBars ?: BarArrangement(2, inp.compBarDia)
+        val topSup = topAtSupport ?: hang
+        val plan = Sp34.beamPlan(clear, res.effectiveDepth, eA, eB, m.count, m.dia, topSup.count, topSup.dia, sv, inp.fck, inp.fy, duct, supportWidth, supportWidth)
+        /** Length beyond the support face and its formula, for a bar of [phi] reaching an end of type [e]. */
+        fun ext(e: Sp34.End, phi: Double): Pair<Double, String> = when (e) {
+            Sp34.End.INTERIOR -> supportWidth / 2 to "w/2 (continuous)"
+            Sp34.End.EXTERIOR -> {
+                val horiz = supportWidth - c - 16
+                val leg = maxOf(12 * phi, Sp34.exteriorAnchorage(phi, inp.fck, inp.fy) - horiz)
+                horiz + leg - 2 * phi to "(w − c − 16) + leg ${leg.toInt()} − 2φ"
+            }
+            else -> supportWidth - c + 12 * phi - 2 * phi to "(w − c) + 12φ − 2φ"
+        }
+        fun through(phi: Double): Pair<Double, String> { val (ea, fa) = ext(eA, phi); val (eb, fb) = ext(eB, phi); return clear + ea + eb to "clear ${clear.toInt()} + $fa + $fb" }
+        val (lBot, fBot) = through(m.dia)
+        rows += BbsRow(name, "A1", "Bottom bars into both supports (SP 34 Fig. 8.15)", m.dia, plan.nBotCont, "⌐¬ / — by end type", r10(lBot), fBot)
+        if (plan.nBotCont < m.count)
+            rows += BbsRow(name, "A2", "Bottom bars curtailed ${"%.2f".format(java.util.Locale.US, plan.botStopA / clear)} l / ${"%.2f".format(java.util.Locale.US, plan.botStopB / clear)} l from faces", m.dia,
+                m.count - plan.nBotCont, "— straight", r10(clear - plan.botStopA - plan.botStopB), "clear − ${plan.botStopA.toInt()} − ${plan.botStopB.toInt()}")
+        val (lTop, fTop) = through(hang.dia)
+        rows += BbsRow(name, "B1", if (res.compressionBars != null) "Compression bars (through)" else "Hanger / continuous top bars (≥ 2, IS 13920 Cl. 6.2.1)", hang.dia, hang.count, "⌐¬ / — by end type", r10(lTop), fTop)
+        val extras = Sp34.topExtras(topSup.count)
+        if (extras > 0) {
+            val first = (extras + 1) / 2; val second = extras - first
+            for ((k, n) in listOf(1 to first, 2 to second)) if (n > 0) {
+                for ((e, stop) in listOf(eA to (if (k == 1) plan.topFirstA else plan.topSecondA), eB to (if (k == 1) plan.topFirstB else plan.topSecondB))) {
+                    if (e == Sp34.End.FREE) continue
+                    val (ee, fe) = ext(e, topSup.dia)
+                    rows += BbsRow(name, "B${rows.count { it.mark.startsWith("B") } + 1}", "Extra top bars over ${if (e == eA) "left" else "right"} support to ${stop.toInt()} from face",
+                        topSup.dia, n, "⌐ / — by end type", r10(stop + ee), "${stop.toInt()} + $fe")
+                }
+            }
+        }
+        rows += BbsRow(name, "C", "${inp.stirrupLegs}-legged links: 2d zones @ ${plan.sh.toInt()}, else @ ${plan.sv.toInt()} c/c", inp.stirrupDia, plan.links.size, "▭ with 135° hooks", stirLen, stirFormula)
         return rows
     }
 
@@ -102,15 +147,21 @@ object BarBendingSchedule {
         )
     }
 
-    fun column(inp: ColumnInput, res: ColumnResult, height: Double = inp.unsupportedLength, lap: Double = 50.0, name: String = "Column"): List<BbsRow> {
+    /** Column BBS per SP 34 / IS 13920: main bars with lap in the middle half, hoops with lo confinement zones. */
+    fun column(inp: ColumnInput, res: ColumnResult, height: Double = inp.unsupportedLength, lap: Double = 0.0, name: String = "Column", beamDepth: Double = 450.0, ductile: Boolean = true): List<BbsRow> {
         val nBars = 2 * inp.nb + 2 * inp.nd - 4
         val c = inp.clearCover
         val a = inp.b - 2 * c - inp.tieDia; val bb = inp.d - 2 * c - inp.tieDia
-        val nTies = (ceil(height / res.tiePitch) + 1).toInt()
+        val plan = Sp34.columnPlan(inp.b, inp.d, height, inp.barDia, res.tiePitch, inp.fck, inp.fy, ductile)
+        val lapL = if (lap > 0) lap * inp.barDia else plan.lap
+        val jointTies = (ceil(beamDepth / plan.sc)).toInt()
+        val tieLen = r10(2 * (a + bb) + 2 * Sp34.hookExtension(inp.tieDia) - 3 * 2 * inp.tieDia - 2 * 3 * inp.tieDia)
         return listOf(
-            BbsRow(name, "K1", "Main bars (lap ${lap.toInt()}φ at top)", inp.barDia, nBars, "| straight", r10(height + lap * inp.barDia), "storey height + ${lap.toInt()}φ lap"),
-            BbsRow(name, "K2", "Peripheral ties @ ${res.tiePitch.toInt()} c/c", inp.tieDia, nTies, "▭ with 135° hooks",
-                r10(2 * (a + bb) + 2 * 10 * inp.tieDia - 3 * 2 * inp.tieDia - 2 * 3 * inp.tieDia), "2(a + b) + 2×10φ − 3×2φ − 2×3φ"),
+            BbsRow(name, "K1", "Main bars, lap ${lapL.toInt()} in the middle half (cranked 1:6)", inp.barDia, nBars, "| straight (crank at lap)",
+                r10(height + beamDepth + lapL), "clear ${height.toInt()} + beam ${beamDepth.toInt()} + lap ${lapL.toInt()}"),
+            BbsRow(name, "K2", "Hoops: lo ${plan.lo.toInt()} @ ${plan.sc.toInt()}, middle @ ${res.tiePitch.toInt()} c/c", inp.tieDia, plan.ties.size, "▭ with 135° hooks", tieLen,
+                "2(a + b) + 2×max(10φ, 75) − 3×2φ − 2×3φ"),
+            BbsRow(name, "K3", "Hoops through the joint @ ${plan.sc.toInt()} (IS 13920 Cl. 9.1)", inp.tieDia, jointTies, "▭ with 135° hooks", tieLen, "beam depth / ${plan.sc.toInt()}"),
         )
     }
 

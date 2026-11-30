@@ -96,48 +96,153 @@ object ModelScenes {
                 sb.solid(faces, Mat.CONCRETE)
             }
         }
-        // ---- reinforcement
+        // ---- reinforcement, detailed per SP 34 / IS 456 / IS 13920 (see rcc/Sp34): beam bars stop at the column
+        // faces — continuous through interior joints, anchored with 90° bends at exterior joints inside the column bars —
+        // with SP 34 Fig. 8.15 curtailment; 2d hinge zones; column hoops with lo confinement continued through the
+        // joint, laps in the middle half (cranked 1:6), starters on the footing mat and 90° bends at the roof.
         sb.stage("Reinforcement")
-        val maxLinks = if (detail) 120 else 14
+        val maxLinks = if (detail) 200 else 30
+        fun <T> thin(xs: List<T>, cap: Int): List<T> = if (xs.size <= cap) xs else (0 until cap).map { xs[(it * (xs.size - 1).toDouble() / (cap - 1)).toInt()] }
+        val c = 0.04
+        val ftAt = fts.associateBy { it.node }
         for (m in members) {
             val d = design[m.id] ?: continue
+            val fck = RccModelDesign.fck(m.material) ?: 25.0
             val ax = FrameSolver.axes(model, m)
             val a = v(model.node(m.i).pos); val b = v(model.node(m.j).pos)
             val ex = V(ax.x.x, ax.x.y, ax.x.z); val ey = V(ax.y.x, ax.y.y, ax.y.z); val ez = V(ax.z.x, ax.z.y, ax.z.z)
             val len = ax.length
-            val c = 0.04
             val bw = m.section.b; val hh = m.section.h
-            if (d.circular) {
-                val r = hh / 2 - c - d.colDia / 2000
-                for (k in 0 until d.nCirc) {
-                    val t = 2 * Math.PI * k / d.nCirc
-                    val off = ey * (r * Math.cos(t)) + ez * (r * Math.sin(t))
-                    sb.bar(listOf(a + off - ex * 0.0, b + off + ex * 0.4), d.colDia)
+            if (d.circular || d.nb > 0) {
+                // ------------------------------------------------ column
+                val lowerIsI = model.node(m.i).z <= model.node(m.j).z
+                val nLo = if (lowerIsI) m.i else m.j; val nHi = if (lowerIsI) m.j else m.i
+                val pLo = if (lowerIsI) a else b; val pHi = if (lowerIsI) b else a
+                val zLo = pLo.z; val zHi = pHi.z
+                fun at(z: Double, u: Double, w: Double) = pLo + (pHi - pLo) * ((z - zLo) / (zHi - zLo)) + ey * u + ez * w
+                val hbLo = beamDepthAt(model, nLo); val hbHi = beamDepthAt(model, nHi)
+                val below = colOther(model, m, nLo, up = false); val above = colOther(model, m, nHi, up = true)
+                val zc0 = zLo + (if (below != null) hbLo / 2 else 0.0); val zc1 = zHi - hbHi / 2
+                val hc = max(0.3, zc1 - zc0)
+                val phi = d.colDia / 1000
+                val plan = com.structura.core.rcc.Sp34.columnPlan(bw * 1000, hh * 1000, hc * 1000, d.colDia, d.tiePitch, fck)
+                val lap = plan.lap / 1000
+                val offs: List<Pair<Double, Double>> = if (d.circular) {
+                    val r = hh / 2 - c - phi / 2
+                    (0 until d.nCirc).map { k -> val t = 2 * Math.PI * k / d.nCirc; r * Math.cos(t) to r * Math.sin(t) }
+                } else {
+                    val yb = bw / 2 - c - phi / 2; val zb = hh / 2 - c - phi / 2
+                    val pos = LinkedHashSet<Pair<Double, Double>>()
+                    for (k in 0 until d.nb) { val u = -yb + 2 * yb * k / max(1, d.nb - 1); pos += u to -zb; pos += u to zb }
+                    for (k in 0 until d.nd) { val w = -zb + 2 * zb * k / max(1, d.nd - 1); pos += -yb to w; pos += yb to w }
+                    pos.toList()
                 }
-                val links = linkPositions(len, d.tiePitch / 1000, maxLinks)
-                for (s in links) sb.bar(Solids.circleRing(hh - 2 * c + 0.01, 12).let { ring -> (ring + ring.first()).map { (u, w) -> a + ex * s + ey * u + ez * w } }, 8.0, main = false)
-                continue
-            }
-            if (d.nb > 0) {                                      // rectangular column: bars round the perimeter
-                val yb = bw / 2 - c - d.colDia / 2000; val zb = hh / 2 - c - d.colDia / 2000
-                val pos = HashSet<Pair<Double, Double>>()
-                for (k in 0 until d.nb) { val u = -yb + 2 * yb * k / (d.nb - 1); pos += u to -zb; pos += u to zb }
-                for (k in 0 until d.nd) { val w = -zb + 2 * zb * k / (d.nd - 1); pos += -yb to w; pos += yb to w }
-                for ((u, w) in pos) sb.bar(listOf(a + ey * u + ez * w, b + ey * u + ez * w + ex * 0.4), d.colDia)
-                for (s in linkPositions(len, d.tiePitch / 1000, maxLinks)) sb.bar(rectLink(a + ex * s, ey, ez, bw - 2 * c + 0.012, hh - 2 * c + 0.012), 8.0, main = false)
-                continue
-            }
-            if (d.nBot > 0) {                                    // beam: bottom (local +z) and top bars, stirrups
-                val yb = bw / 2 - c - d.dBot / 2000
-                val zb = hh / 2 - c - d.dBot / 2000; val zt = hh / 2 - c - d.dTop / 2000
-                for (k in 0 until d.nBot) { val u = if (d.nBot == 1) 0.0 else -yb + 2 * yb * k / (d.nBot - 1); sb.bar(listOf(a + ey * u + ez * zb, b + ey * u + ez * zb), d.dBot) }
-                for (k in 0 until d.nTop) { val u = if (d.nTop == 1) 0.0 else -yb + 2 * yb * k / (d.nTop - 1); sb.bar(listOf(a + ey * u - ez * zt, b + ey * u - ez * zt), d.dTop) }
-                for (s in linkPositions(len, d.sv / 1000, maxLinks)) sb.bar(rectLink(a + ex * s, ey, ez, bw - 2 * c + 0.012, hh - 2 * c + 0.012), 8.0, main = false)
+                // bottom of the bars: lap start in the middle half (cranked inside the bars below), or starters on the footing mat
+                val ft = ftAt[nLo]
+                val zStart = when {
+                    below != null -> zc0 + hc / 4
+                    ft != null -> zLo - ft.depth / 1000 + 0.05 + 2 * ft.dia / 1000
+                    else -> zLo
+                }
+                // top of the bars: into the column above to its lap end, or 90° bend into the roof beam
+                val aboveHc = above?.let { o -> val zz = listOf(model.node(o.i).z, model.node(o.j).z); (zz.max() - zz.min()) - hbHi / 2 - beamDepthAt(model, if (model.node(o.i).z > model.node(o.j).z) o.i else o.j) / 2 } ?: 0.0
+                val zEnd = if (above != null) zHi + hbHi / 2 + max(0.3, aboveHc) / 4 + lap else zHi + (if (hbHi > 0) hbHi / 2 else 0.0) - c - phi
+                for ((u, w) in offs) {
+                    val inward = kotlin.math.hypot(u, w).let { r -> if (r < 1e-9) 0.0 to 0.0 else -u / r to -w / r }
+                    val pts = ArrayList<V>()
+                    if (below == null && ft != null) {                               // L-starter on the mat, leg outward
+                        val leg = max(12 * phi, 0.15)
+                        pts += at(zStart, u - inward.first * leg, w - inward.second * leg)
+                    }
+                    if (below != null) {                                             // crank 1:6 at the lap (inside the lower bars)
+                        pts += at(zStart, u + inward.first * phi, w + inward.second * phi)
+                        pts += at(zStart + lap, u + inward.first * phi, w + inward.second * phi)
+                        pts += at(zStart + lap + 6 * phi, u, w)
+                    } else pts += at(zStart, u, w)
+                    pts += at(zEnd, u, w)
+                    if (above == null && hbHi > 0) pts += at(zEnd, u + inward.first * 12 * phi, w + inward.second * 12 * phi)
+                    sb.bar(pts, d.colDia)
+                }
+                // hoops: confining zones lo at both ends, general pitch between, continued through the joint above
+                val tieZ = plan.ties.map { zc0 + it / 1000 }.toMutableList()
+                if (hbHi > 0) { var z = zc1 + plan.sc / 1000; while (z < zHi + hbHi / 2 - 0.03) { tieZ += z; z += plan.sc / 1000 } }
+                if (below == null && ft != null) { tieZ += zLo - ft.depth / 1000 + ft.depth / 2000; tieZ += zLo - 0.05 }   // 2 locating ties in the footing
+                for (z in thin(tieZ.sorted(), maxLinks)) {
+                    if (d.circular) {
+                        val ring = Solids.circleRing(hh - 2 * c + 0.01, 12)
+                        sb.bar((ring + ring.first()).map { (u, w) -> at(z, u, w) }, 8.0, main = false)
+                    } else sb.bar(rectLink(at(z, 0.0, 0.0), ey, ez, bw - 2 * c + 0.012, hh - 2 * c + 0.012), 8.0, main = false)
+                }
                 if (detail) {
-                    sb.label(a + ex * (len * 0.3) + ez * (hh / 2 + 0.15), "bottom ${d.bottom}", strong = true)
-                    sb.label(a + ex * (len * 0.3) - ez * (hh / 2 + 0.12), "top ${d.top}", strong = true)
-                    sb.label(a + ex * (len * 0.65) + ez * (hh / 2 + 0.15), d.stirrups)
+                    sb.label(at(zc0 + plan.lo / 2000, bw / 2 + 0.2, 0.0), "lo ${plan.lo.toInt()} @ ${plan.sc.toInt()}", strong = true)
+                    sb.label(at(zc0 + hc / 2, bw / 2 + 0.2, 0.0), "ties @ ${d.tiePitch.toInt()}")
+                    if (below != null) sb.label(at(zStart + lap / 2, -bw / 2 - 0.2, 0.0), "lap ${plan.lap.toInt()} (middle half)")
+                    if (hbHi > 0) sb.label(at(zHi, -bw / 2 - 0.25, 0.0), "joint hoops @ ${plan.sc.toInt()}")
                 }
+                continue
+            }
+            if (d.nBot <= 0) continue
+            // ---------------------------------------------------- beam
+            val jA = beamEnd(model, m, m.i, ex); val jB = beamEnd(model, m, m.j, ex * -1.0)
+            val ln = max(0.3, len - jA.face - jB.face)
+            val dEff = hh - c - d.dBot / 2000 - 0.008
+            val plan = com.structura.core.rcc.Sp34.beamPlan(ln * 1000, dEff * 1000, jA.end, jB.end, d.nBot, d.dBot, max(2, d.nTop), d.dTop.takeIf { it > 0 } ?: 12.0,
+                d.sv.takeIf { it > 0 } ?: 150.0, fck, colWidthA = jA.width * 1000, colWidthB = jB.width * 1000)
+            val yb = bw / 2 - c - 0.008 - d.dBot / 2000
+            val zb = hh / 2 - c - 0.008 - d.dBot / 2000; val zt = hh / 2 - c - 0.008 - d.dTop / 2000
+            val free = jA.end == com.structura.core.rcc.Sp34.End.FREE || jB.end == com.structura.core.rcc.Sp34.End.FREE
+            /** Polyline of a bar at lateral offset [u], level [w] (local z), running from s0 to s1 along the member;
+             *  an end that reaches the support is carried through (interior) or anchored with a 90° bend (exterior). */
+            fun beamBar(u: Double, w: Double, phiMm: Double, s0: Double?, s1: Double?, bendDir: Double) {
+                val phi = phiMm / 1000
+                val pts = ArrayList<V>()
+                fun p(s: Double, ww: Double) = a + ex * s + ey * u + ez * ww
+                val anchor = com.structura.core.rcc.Sp34.exteriorAnchorage(phiMm, fck) / 1000
+                fun endPts(j: Joint, atStart: Boolean): List<V> {
+                    val sFace = if (atStart) j.face else len - j.face
+                    val dir = if (atStart) -1.0 else 1.0
+                    return when (j.end) {
+                        com.structura.core.rcc.Sp34.End.INTERIOR -> listOf(p(sFace + dir * (2 * j.face - c), w))
+                        com.structura.core.rcc.Sp34.End.FREE -> listOf(p(if (atStart) c else len - c, w))
+                        else -> {
+                            val sBend = sFace + dir * max(0.05, 2 * j.face - c - 0.012 - j.colBar)
+                            val horiz = abs(sBend - sFace)
+                            val leg = max(12 * phi, anchor - horiz)
+                            val l = listOf(p(sBend, w), p(sBend, w + bendDir * leg))
+                            if (atStart) l.reversed() else l
+                        }
+                    }
+                }
+                if (s0 == null) pts += endPts(jA, true) else pts += p(s0, w)
+                if (s1 == null) pts += endPts(jB, false) else pts += p(s1, w)
+                sb.bar(pts, phiMm)
+            }
+            // bottom: continuing bars into both supports, the rest curtailed 0.1 l / 0.15 l from the faces
+            val nB = d.nBot
+            val cont = if (free) (0 until nB).toSet() else (0 until plan.nBotCont).map { if (plan.nBotCont == 1) 0 else Math.round(it * (nB - 1).toDouble() / (plan.nBotCont - 1)).toInt() }.toSet()
+            for (k in 0 until nB) {
+                val u = if (nB == 1) 0.0 else -yb + 2 * yb * k / (nB - 1)
+                if (k in cont) beamBar(u, zb, d.dBot, null, null, -1.0)
+                else beamBar(u, zb, d.dBot, jA.face + plan.botStopA / 1000, len - jB.face - plan.botStopB / 1000, -1.0)
+            }
+            // top: two hangers through; extra bars over each support to 0.15 l and 0.25 l from the face
+            val nT = max(2, d.nTop)
+            val extras = (1 until nT - 1).toList()
+            for (k in 0 until nT) {
+                val u = -yb + 2 * yb * k / (nT - 1)
+                if (k !in extras || free) { beamBar(u, -zt, d.dTop, null, null, 1.0); continue }
+                val second = extras.indexOf(k) % 2 == 1
+                if (jA.end != com.structura.core.rcc.Sp34.End.FREE) beamBar(u, -zt, d.dTop, null, jA.face + (if (second) plan.topSecondA else plan.topFirstA) / 1000, 1.0)
+                if (jB.end != com.structura.core.rcc.Sp34.End.FREE) beamBar(u, -zt, d.dTop, len - jB.face - (if (second) plan.topSecondB else plan.topFirstB) / 1000, null, 1.0)
+            }
+            for (s in thin(plan.links, maxLinks)) sb.bar(rectLink(a + ex * (jA.face + s / 1000), ey, ez, bw - 2 * c + 0.012, hh - 2 * c + 0.012), 8.0, main = false)
+            if (detail) {
+                sb.label(a + ex * (jA.face + ln * 0.5) + ez * (hh / 2 + 0.15), "bottom ${d.bottom} (${plan.nBotCont} through)", strong = true)
+                sb.label(a + ex * (jA.face + ln * 0.2) - ez * (hh / 2 + 0.12), "top ${d.top}", strong = true)
+                sb.label(a + ex * (jA.face + plan.hinge / 2000) + ez * (hh / 2 + 0.3), "2d ${plan.hinge.toInt()} @ ${plan.sh.toInt()}")
+                sb.label(a + ex * (jA.face + ln * 0.5) + ez * (hh / 2 + 0.3), "links @ ${plan.sv.toInt()}")
+                sb.label(a - ez * (hh / 2 + 0.2), "${jA.end.name.lowercase()} joint")
+                sb.label(b - ez * (hh / 2 + 0.2), "${jB.end.name.lowercase()} joint")
             }
         }
         for (f in fts) {
@@ -188,15 +293,66 @@ object ModelScenes {
         return sb.build()
     }
 
+    /** Beam end at a node: distance from the node to the support face (m), the joint type, support width, column bar φ (m). */
+    private class Joint(val face: Double, val end: com.structura.core.rcc.Sp34.End, val width: Double, val colBar: Double)
+
+    private fun isVertical(model: FrameModel, m: com.structura.core.fem.Member): Boolean {
+        val d = model.node(m.j).pos - model.node(m.i).pos
+        return abs(d.z) > 0.9 * d.length
+    }
+
+    /** [into] is the unit vector from the node into the beam. */
+    private fun beamEnd(model: FrameModel, beam: com.structura.core.fem.Member, node: Int, into: V): Joint {
+        val others = model.members.filter { it.id != beam.id && (it.i == node || it.j == node) }
+        val cols = others.filter { isVertical(model, it) }
+        val beams = others.filter { !isVertical(model, it) }
+        fun ext(o: com.structura.core.fem.Member): Double {
+            val ax = FrameSolver.axes(model, o)
+            if (o.section.shape == "CIRCLE") return o.section.h / 2
+            return abs(into.x * ax.y.x + into.y * ax.y.y + into.z * ax.y.z) * o.section.b / 2 + abs(into.x * ax.z.x + into.y * ax.z.y + into.z * ax.z.z) * o.section.h / 2
+        }
+        val collinear = beams.any { o ->
+            val far = if (o.i == node) o.j else o.i
+            val dv = model.node(far).pos - model.node(node).pos
+            val l = dv.length
+            l > 1e-9 && (dv.x * into.x + dv.y * into.y + dv.z * into.z) / l < -0.95
+        }
+        val supports = cols.ifEmpty { beams.filter { o ->
+            val far = if (o.i == node) o.j else o.i
+            val dv = model.node(far).pos - model.node(node).pos
+            abs(dv.x * into.x + dv.y * into.y + dv.z * into.z) / max(dv.length, 1e-9) < 0.5
+        } }
+        val face = supports.maxOfOrNull { ext(it) } ?: 0.0
+        val end = when {
+            collinear -> com.structura.core.rcc.Sp34.End.INTERIOR
+            supports.isNotEmpty() -> com.structura.core.rcc.Sp34.End.EXTERIOR
+            model.supports.any { it.node == node } -> com.structura.core.rcc.Sp34.End.SIMPLE
+            else -> com.structura.core.rcc.Sp34.End.FREE
+        }
+        return Joint(face, end, 2 * face, 0.016)
+    }
+
+    /** SP 34 joint type at each end of a beam and the larger support width (mm), for the 2D detail / BBS. */
+    fun beamJoints(model: FrameModel, beam: com.structura.core.fem.Member): Triple<com.structura.core.rcc.Sp34.End, com.structura.core.rcc.Sp34.End, Double> {
+        val ax = FrameSolver.axes(model, beam); val ex = V(ax.x.x, ax.x.y, ax.x.z)
+        val a = beamEnd(model, beam, beam.i, ex); val b = beamEnd(model, beam, beam.j, ex * -1.0)
+        return Triple(a.end, b.end, max(a.width, b.width) * 1000)
+    }
+
+    /** Deepest beam framing into a node (m), 0 if none. */
+    private fun beamDepthAt(model: FrameModel, node: Int) =
+        model.members.filter { (it.i == node || it.j == node) && !isVertical(model, it) }.maxOfOrNull { it.section.h } ?: 0.0
+
+    /** The column continuing above ([up]) or below a column at [node]. */
+    private fun colOther(model: FrameModel, m: com.structura.core.fem.Member, node: Int, up: Boolean) =
+        model.members.firstOrNull { o ->
+            o.id != m.id && (o.i == node || o.j == node) && isVertical(model, o) &&
+                model.node(if (o.i == node) o.j else o.i).z.let { if (up) it > model.node(node).z else it < model.node(node).z }
+        }
+
     private fun colSize(model: FrameModel, n: Int): Pair<Double, Double> {
         val c = model.members.firstOrNull { (it.i == n || it.j == n) } ?: return 0.3 to 0.3
         return c.section.h to c.section.b
-    }
-
-    private fun linkPositions(len: Double, s: Double, maxCount: Int): List<Double> {
-        if (len <= 0.1) return emptyList()
-        val n = min(maxCount, max(2, ceil((len - 0.1) / max(s, 0.05)).toInt() + 1))
-        return (0 until n).map { 0.05 + (len - 0.1) * it / (n - 1) }
     }
 
     private fun rectLink(o: V, ey: V, ez: V, b: Double, h: Double): List<V> {

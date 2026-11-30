@@ -313,6 +313,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 val sup = com.structura.core.codes.IS456.Support.entries.firstOrNull { it.label == rd.support } ?: com.structura.core.codes.IS456.Support.SIMPLY_SUPPORTED
                 val inp = com.structura.core.rcc.BeamInput(widthB = rd.b, overallDepthD = rd.d, effectiveSpan = rd.span * 1000, support = sup, fck = fc, fy = 500.0,
                     factoredMoment = max(max(rd.mu, rd.muHog), 0.5), factoredShear = max(rd.vu, 0.5))
+                val (eA, eB, w) = com.structura.core.viz.ModelScenes.beamJoints(model, mem)
+                DesignSession.beamOptions = com.structura.core.drawing.BeamDetailer.Options(
+                    supportWidth = w.takeIf { it > 50 } ?: 230.0, ductile = true, endA = eA, endB = eB,
+                    topAtSupport = if (rd.nTop > 0 && rd.dTop > 0) com.structura.core.rcc.BarArrangement(rd.nTop, rd.dTop) else null)
+                DesignSession.beamDetailFor = inp
                 DesignSession.beamInput = inp; DesignSession.beamResult = com.structura.core.rcc.BeamDesigner.design(inp); DesignSession.drawingKind = "beam"
             }
             onOpen(Routes.RCC_DRAWING)

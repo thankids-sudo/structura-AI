@@ -236,6 +236,14 @@ Same workflow as the Structura AI web version:
 - **DXF R12 export** has layers S-CONC, S-REBAR, S-STIRRUP, S-HATCH (45° diagonal hatching), S-DIM, S-TEXT and S-CENTER. Bars are drawn as donuts, φ is written as `%%c`, and the named UCS table is included. In AutoCAD, use **UCS ▸ Named ▸ SECTION_A-A ▸ Set Current**.
 - Cantilevers automatically put the main steel at the top.
 
+## SP 34 detailing (core/rcc/Sp34)
+One rule set used by the main-space 3D, the 2D detail drawings, the BBS and the PDF reports (SP 34:1987 with IS 456:2000 and IS 13920:2016):
+- **Beam–column joints:** beam bars stop at the column faces; continuous through interior joints; at exterior joints bent 90° at the far face inside the column bars, anchorage Ld + 10φ − 8φ from the inner face (IS 13920 Fig. 2). Joint type per beam end comes from connectivity (`ModelScenes.beamJoints`).
+- **Curtailment (SP 34 Fig. 8.15):** ≥ ½ bottom bars into both supports, the rest stopped 0.1 l (end) / 0.15 l (interior) from the face; two top hangers through; extra top bars to 0.15 l and 0.25 l (≥ Ld) from the face.
+- **Links / hoops:** first link 50 mm from the face, 2d hinge zones at min(d/4, 8φ, 100), d/2 elsewhere; column confinement over lo = max(D, lc/6, 450) at min(Dmin/4, 6φ, 100), continued through the joint; 135° hooks with max(10φ, 75) extension.
+- **Laps:** columns only in the middle half (cranked 1:6, hoops ≤ 150 over the lap); beams not in joints, within 2d or at hinges. Column starters sit on the footing mat with a 90° leg; roof column bars are bent 90° into the beam by 12φ.
+- Simply supported standalone beams keep IS 456 stirrup spacing (no hinge zones); continuous / frame beams use IS 13920 zones.
+
 ## Maintaining
 
 - To add a new code table, put it in `core/codes/` with the clause in its KDoc.
