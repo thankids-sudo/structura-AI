@@ -54,6 +54,11 @@ class SlabSystemTest {
         // each slab has one continuous short edge (shared at x = 5) → Table 26 case 8 (three edges discontinuous, one short continuous)
         assertTrue(sd.all { it.input.edgeCase == SlabEdgeCase.THREE_SHORT_CONT })
         sd.forEach { println(it.summary); it.result.checks.filter { c -> c.status == com.structura.core.rcc.Status.FAIL }.forEach { c -> println("  FAIL ${c.item}: ${c.value} [${c.requirement}] ${c.clause}") } }
+        // 125 mm fails l/d for lx = 4 m (Cl. 23.2.1, 24.1); the suggested thickness passes
+        val tSug = SlabSystem.suggestThickness(bays, 2.0, 1.0, 25.0)
+        println("suggested D = $tSug mm")
+        val ok = SlabSystem.design(m.copy(slabs = m.slabs.map { it.copy(t = tSug / 1000) }))
+        assertTrue(ok.all { it.ok })
         val dwg = SlabDetailer.detail(sd[0].input, sd[0].result, sd[0].continuous)
         assertEquals(listOf("PLAN", "SECTION", "NOTES"), dwg.views.map { it.title })
         assertTrue(MemberReports.slab(sd[0].input, sd[0].result, sd[0].continuous).blocks.any { it is ReportDoc.Block.Figure })

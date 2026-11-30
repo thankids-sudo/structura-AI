@@ -876,7 +876,7 @@ private fun showL(m: Double) = String.format(java.util.Locale.US, "%.3f", m / Un
 @Composable
 private fun SlabDialog(model: FrameModel, sel: ModelOps.Sel, editing: com.structura.core.fem.SlabSpec?, levelZ: Double, onDismiss: () -> Unit, onApply: (FrameModel, String) -> Unit) {
     val S = com.structura.core.fem.SlabSystem
-    var t by remember { mutableStateOf(fmt0((editing?.t ?: 0.125) * 1000)) }
+    var t by remember { mutableStateOf(fmt0((editing?.t ?: 0.15) * 1000)) }
     var ll by remember { mutableStateOf((editing?.live ?: 2.0).toString()) }
     var ff by remember { mutableStateOf((editing?.finishes ?: 1.0).toString()) }
     var fck by remember { mutableStateOf(fmt0(editing?.fck ?: 25.0)) }
@@ -897,6 +897,13 @@ private fun SlabDialog(model: FrameModel, sel: ModelOps.Sel, editing: com.struct
                     if (scope == 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         levels.forEach { z -> androidx.compose.material3.FilterChip(kotlin.math.abs(z - lvl) < 0.01, { lvl = z }, { Text("z ${fmt2(z)}") }) } }
                     Text("${bays.size} rectangular bay(s) found (four beams, corner nodes, horizontal).", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (bays.isNotEmpty()) {
+                        val sug = remember(bays, ll, ff, fck) { S.suggestThickness(bays, num(ll), num(ff), num(fck).takeIf { it > 0 } ?: 25.0) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Least D passing deflection and strength for the largest bay (all edges discontinuous): ${fmt0(sug)} mm  ", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            androidx.compose.material3.TextButton(onClick = { t = fmt0(sug) }) { Text("Use") }
+                        }
+                    }
                 }
                 @Composable fun f(l: String, v: String, set: (String) -> Unit) = androidx.compose.material3.OutlinedTextField(v, set, label = { Text(l) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))

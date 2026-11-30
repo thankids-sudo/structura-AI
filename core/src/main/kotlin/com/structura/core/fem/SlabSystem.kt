@@ -144,6 +144,20 @@ object SlabSystem {
         }
     }
 
+    /** Least thickness (5 mm steps, ≥ 100 mm) for which every bay passes all Annex D checks (deflection l/d governs). */
+    fun suggestThickness(bays: List<Bay>, live: Double, finishes: Double, fck: Double, fy: Double = 500.0): Double {
+        var t = 100.0
+        while (t < 300) {
+            val ok = bays.all { b ->
+                val type = if (b.ly / b.lx > 2.0) SlabType.ONE_WAY_SS else SlabType.TWO_WAY_RESTRAINED
+                runCatching { SlabDesigner.design(SlabInput(b.lx, b.ly, t, 20.0, 10.0, 8.0, finishes, live, fck, fy, type, SlabEdgeCase.FOUR)).isSafe }.getOrDefault(false)
+            }
+            if (ok) return t
+            t += 5
+        }
+        return t
+    }
+
     fun design(m: FrameModel, fy: Double = 500.0): List<SlabDesign> = m.slabs.mapNotNull { s ->
         val b = bayOf(m, s) ?: return@mapNotNull null
         val cont = continuity(m, s)
