@@ -246,6 +246,12 @@ One rule set used by the main-space 3D, the 2D detail drawings, the BBS and the 
 - **One window:** in the main space every detail drawing opens over the 3D (PDF, DXF, Fit, ▴ expand, ✕) — member inspector → Drawing tab, node inspector → Footing detail, slab inspector → Detail drawing.
 - Simply supported standalone beams keep IS 456 stirrup spacing (no hinge zones); continuous / frame beams use IS 13920 zones.
 
+## Steel detailing (core/steel/SteelDetailing — IS 800:2007, SP 6(1))
+- Bolts: d0 = d + 2 (M16–M24), pitch 3d (≥ 2.5d, ≤ min(32t, 300)), edge 1.7 d0 sheared / 1.5 d0 rolled (≤ 12tε), SP 6(1) back marks for angle legs; bearing-type bolt values per Cl. 10.3.3–10.3.5.
+- Beam ends: double web cleats ISA 75×75×8 (D ≤ 300) or ISA 90×90×10, bolts M16 4.6 → M20 4.6 → M20 8.8 → M24 8.8 until the cleat fits the clear web.
+- Column bases: slab base plate (bearing 0.6 fck incl. base moment, Cl. 7.4.3.1 thickness ≥ tf), ≥ 4 HD bolts, tension from the moment, embedment ≥ max(450, Ld, 20d), 40 mm non-shrink grout.
+- Main space: rolled profiles, cleats, bolts and base plates in Solid view; steel inspector → connections, Cleat / Base plate detail (DXF, PDF). Note: SP 16 is the IS 456 design-aids handbook (RCC); steel follows IS 800 and SP 6.
+
 ## Maintaining
 
 - To add a new code table, put it in `core/codes/` with the clause in its KDoc.

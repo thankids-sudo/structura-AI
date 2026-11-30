@@ -225,6 +225,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var wallT by remember { mutableStateOf("230") }
     var wallH by remember { mutableStateOf("3.0") }
     var steel by remember(model) { mutableStateOf<List<SteelModelCheck.MemberCheck>>(emptyList()) }
+    var steelDet by remember(model) { mutableStateOf<com.structura.core.steel.SteelDetailing.ModelDetail?>(null) }
     var validation by remember(model) { mutableStateOf<Validation.Report?>(null) }
     var showValidation by remember { mutableStateOf(false) }
     // ---- edit ----
@@ -276,6 +277,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 val (r, s) = withContext(Dispatchers.Default) { RccModelDesign.design(model, res) to SteelModelCheck.check(model, res) }
                 val f = withContext(Dispatchers.Default) { RccModelDesign.designFootings(model, res) }
                 slabDes = withContext(Dispatchers.Default) { com.structura.core.fem.SlabSystem.design(model) }
+                steelDet = withContext(Dispatchers.Default) { runCatching { com.structura.core.steel.SteelDetailing.forModel(model, s) }.getOrNull() }
                 rcc = r; steel = s; footings = f
                 validation = withContext(Dispatchers.Default) { Validation.run(com.structura.core.fem.SlabSystem.withSlabLoads(model), res, r, s, f, slabDes) }
                 val bad = r.count { !it.ok } + s.count { !it.ok } + f.count { !it.ok }
@@ -482,7 +484,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             val analyse = mode == Mode.ANALYSE
             val wpOff = when (plane) { Plane.XY -> ucs.z; Plane.XZ -> ucs.y; Plane.YZ -> ucs.x }
             if (solid) {
-                val scene = remember(model, rcc, footings, slabDes) { ModelScenes.build(model, rcc, footings, slabs = slabDes) }
+                val scene = remember(model, rcc, footings, slabDes, steelDet) { ModelScenes.build(model, rcc, footings, slabs = slabDes, steelDet = steelDet) }
                 com.structura.app.ui.viz.SceneView(scene, Modifier.fillMaxSize().padding(top = 0.dp, end = 52.dp), mono = true)
             } else FrameView3D(
                 model, if (analyse) shown?.second else null, if (analyse) view else ResultView.MODEL, Modifier.fillMaxSize(), animate = true, camera = camera,
@@ -687,7 +689,16 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             if (im != null) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Properties", "Forces", "Design", "3D", "Drawing").forEachIndexed { k, t -> Pill(t, inspTab == k) { inspTab = k; if (k >= 2 && rcc == null) runDesign()
-                        if (k == 4) rcc?.firstOrNull { it.member == im.id }?.let { openDetail(it, im) } ?: run { status = "Design the member first — Design tab" } } }
+                        if (k == 4) rcc?.firstOrNull { it.member == im.id }?.let { openDetail(it, im) } ?: run {
+                            val sec = steelDet?.sections?.get(im.id)
+                            val c = steelDet?.cleats?.firstOrNull { it.member == im.id }; val b = steelDet?.bases?.firstOrNull { it.member == im.id }
+                            when {
+                                sec != null && b != null -> { inlineDwg = com.structura.core.drawing.SteelDetailer.basePlate(b, sec) to { com.structura.core.rcc.MemberReports.steelBasePlate(b, sec) }; dwgFit++ }
+                                sec != null && c != null -> { inlineDwg = com.structura.core.drawing.SteelDetailer.cleat(c, sec) to { com.structura.core.rcc.MemberReports.steelCleat(c, sec) }; dwgFit++ }
+                                else -> { status = "Design the member first — Design tab" }
+                            }
+                            Unit
+                        } } }
                 }
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     when (inspTab) {
@@ -739,7 +750,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         3 -> {
                             if (rcc == null) Text(if (busy) "Designing…" else "Design not ready", color = Grey, fontSize = 12.sp)
                             else {
-                                val scene = remember(model, rcc, footings, im.id) { ModelScenes.build(model, rcc, footings, setOf(im.id)) }
+                                val scene = remember(model, rcc, footings, steelDet, im.id) { ModelScenes.build(model, rcc, footings, setOf(im.id), steelDet = steelDet) }
                                 com.structura.app.ui.viz.SceneView(scene, Modifier.fillMaxWidth().height(300.dp), mono = true)
                             }
                         }
@@ -760,7 +771,18 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                 }
                                 sd != null -> {
                                     Text("Steel ${sd.section} ${sd.grade} · η ${fmt2(sd.utilisation)} (${sd.combination}) ${if (sd.ok) "✔" else "✘"}", color = InkB, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    val sec = steelDet?.sections?.get(im.id)
+                                    val conns = steelDet?.cleats?.filter { it.member == im.id }.orEmpty()
+                                    val bases = steelDet?.bases?.filter { it.member == im.id }.orEmpty()
+                                    if (sec != null && (conns.isNotEmpty() || bases.isNotEmpty())) {
+                                        Text("Connections — IS 800 / SP 6(1)", color = InkB, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        conns.forEach { c -> Kv("End N${c.node}", c.summary); Pill("Cleat detail N${c.node} ›", true) {
+                                            inlineDwg = com.structura.core.drawing.SteelDetailer.cleat(c, sec) to { com.structura.core.rcc.MemberReports.steelCleat(c, sec) }; dwgFit++ } }
+                                        bases.forEach { b -> Kv("Base N${b.node}", b.summary); Pill("Base plate detail ›", true) {
+                                            inlineDwg = com.structura.core.drawing.SteelDetailer.basePlate(b, sec) to { com.structura.core.rcc.MemberReports.steelBasePlate(b, sec) }; dwgFit++ } }
+                                    }
                                     sd.result.checks.forEach { CheckRow(it) }
+                                    (conns.flatMap { it.checks } + bases.flatMap { it.checks }).forEach { CheckRow(it) }
                                     Pill("Steel designer ›", false) { onOpen(Routes.STEEL) }
                                 }
                                 else -> Text("Not designed: use a rectangular RCC section (M-grade) or an IS 808 / hollow steel section.", color = Grey, fontSize = 12.sp)

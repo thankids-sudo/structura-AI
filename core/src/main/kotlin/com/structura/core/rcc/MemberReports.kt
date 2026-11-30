@@ -100,4 +100,26 @@ object MemberReports {
         bbs(rb, BarBendingSchedule.beam(inp, res, opt.supportWidth, "Beam", opt.endA, opt.endB, opt.topAtSupport, opt.ductile))
         return rb.build()
     }
+
+    fun steelBasePlate(bp: com.structura.core.steel.SteelDetailing.BasePlate, sec: com.structura.core.steel.SteelSection): ReportDoc {
+        val dwg = com.structura.core.drawing.SteelDetailer.basePlate(bp, sec)
+        val rb = ReportDoc.Builder("Steel column base — ${sec.name} (M${bp.member}, N${bp.node})", "IS 800:2007 · Cl. 7.4, 10.2, 10.3 · SP 6(1)")
+        rb.h("1. Data").kv("Column" to sec.name, "Actions" to "Pu ${f1(bp.pu)} kN, Mu ${f1(bp.mu)} kN·m", "Result" to bp.summary)
+        rb.h("2. Calculation").steps(bp.steps)
+        rb.h("3. Checks").checks(bp.checks)
+        rb.h("4. Detail drawing"); DrawingFigure.all(dwg).forEach { rb.fig(it) }
+        rb.h("5. Detailing notes").steps(com.structura.core.steel.SteelDetailing.notes)
+        return rb.build()
+    }
+
+    fun steelCleat(c: com.structura.core.steel.SteelDetailing.Cleat, sec: com.structura.core.steel.SteelSection): ReportDoc {
+        val dwg = com.structura.core.drawing.SteelDetailer.cleat(c, sec)
+        val rb = ReportDoc.Builder("Beam-end connection — ${sec.name} (M${c.member} at N${c.node})", "IS 800:2007 · Cl. 10.2, 10.3, 8.4 · SP 6(1)")
+        rb.h("1. Data").kv("Beam" to sec.name, "End shear Vu" to "${f1(c.vu)} kN", "Connection" to c.summary,
+            "Bolt layout" to "pitch ${f0(c.pitch)}, end ${f0(c.edge)}, back mark ${f0(c.gauge)} mm")
+        rb.h("2. Checks").checks(c.checks)
+        rb.h("3. Detail drawing"); DrawingFigure.all(dwg).forEach { rb.fig(it) }
+        rb.h("4. Detailing notes").steps(com.structura.core.steel.SteelDetailing.notes)
+        return rb.build()
+    }
 }

@@ -25,7 +25,8 @@ object ModelScenes {
     private fun v(p: com.structura.core.fem.Vec3) = V(p.x, p.y, p.z)
 
     fun build(model: FrameModel, rcc: List<RccModelDesign.MemberDesign>?, footings: List<FoundationDesign.Result>?, only: Set<Int>? = null,
-              slabs: List<com.structura.core.fem.SlabSystem.SlabDesign>? = null): Scene3D {
+              slabs: List<com.structura.core.fem.SlabSystem.SlabDesign>? = null,
+              steelDet: com.structura.core.steel.SteelDetailing.ModelDetail? = null): Scene3D {
         val detail = only != null
         val members = model.members.filter { only == null || it.id in only }
         val design = rcc?.associateBy { it.member } ?: emptyMap()
@@ -68,7 +69,13 @@ object ModelScenes {
             val ey = V(ax.y.x, ax.y.y, ax.y.z); val ez = V(ax.z.x, ax.z.y, ax.z.z)
             val s = m.section
             val concrete = RccModelDesign.fck(m.material) != null
+            fun part(u0: Double, u1: Double, w0: Double, w1: Double) = sb.solid(Solids.sweep(a, b, ey, ez, listOf(u0 to w0, u1 to w0, u1 to w1, u0 to w1)), Mat.STEEL)
             when {
+                (s.shape == "I" || s.shape == "CHANNEL") && s.t > 0 && s.tw > 0 -> {          // rolled steel profile: flanges + web
+                    val tf = s.t; val tw = s.tw; val bb = s.b; val hh = s.h
+                    part(-bb / 2, bb / 2, -hh / 2, -hh / 2 + tf); part(-bb / 2, bb / 2, hh / 2 - tf, hh / 2)
+                    if (s.shape == "I") part(-tw / 2, tw / 2, -hh / 2 + tf, hh / 2 - tf) else part(-bb / 2, -bb / 2 + tw, -hh / 2 + tf, hh / 2 - tf)
+                }
                 s.shape == "CIRCLE" -> sb.solid(Solids.sweep(a, b, ey, ez, Solids.circleRing(s.h)), Mat.CONCRETE)
                 s.shape == "RECT" -> sb.solid(Solids.sweep(a, b, ey, ez, Solids.rectRing(s.b, s.h)), if (concrete) Mat.CONCRETE else Mat.STEEL)
                 else -> sb.member(a, b, max(40.0, s.h * 1000 * 0.35))
@@ -309,6 +316,55 @@ object ModelScenes {
                     val inner = e + inward * ext
                     sb.bar(listOf(outer + (if (cont) V(0.0, 0.0, 0.0) else leg * 0.6), outer, inner, inner + leg), phi, main = false)
                 }
+            }
+        }
+        // ---- steel connections (IS 800:2007 / SP 6(1)): double web cleats with bolts, slab base plates with HD bolts
+        if (steelDet != null && (steelDet.cleats.isNotEmpty() || steelDet.bases.isNotEmpty())) {
+            sb.stage("Steel connections")
+            val ids = members.map { it.id }.toSet()
+            for (c in steelDet.cleats.filter { it.member in ids }) {
+                val m = model.members.first { it.id == c.member }
+                val ax = FrameSolver.axes(model, m)
+                val ex0 = V(ax.x.x, ax.x.y, ax.x.z); val ey = V(ax.y.x, ax.y.y, ax.y.z); val ez = V(ax.z.x, ax.z.y, ax.z.z)
+                val into = if (c.node == m.i) ex0 else ex0 * -1.0
+                val p0 = v(model.node(c.node).pos)
+                val face = beamEnd(model, m, c.node, into).face
+                val tw = m.section.tw.takeIf { it > 0 } ?: 0.008
+                val ta = c.tAngle / 1000; val leg = c.leg / 1000; val len = c.length / 1000
+                val s0 = face + 0.01
+                for (sg in listOf(-1.0, 1.0)) {
+                    val u0 = sg * (tw / 2); val u1 = sg * (tw / 2 + ta)
+                    // web leg (along the beam) and outstanding leg (on the support face)
+                    sb.solid(Solids.sweep(p0 + into * s0, p0 + into * (s0 + leg), ey, ez, listOf(u0 to -len / 2, u1 to -len / 2, u1 to len / 2, u0 to len / 2)), Mat.STEEL)
+                    sb.solid(Solids.sweep(p0 + into * s0, p0 + into * (s0 + ta), ey, ez, listOf(u0 to -len / 2, sg * (tw / 2 + leg) to -len / 2, sg * (tw / 2 + leg) to len / 2, u0 to len / 2)), Mat.STEEL)
+                    for (k in 0 until c.nWeb) {
+                        val w = -len / 2 + c.edge / 1000 + k * c.pitch / 1000
+                        val q = p0 + into * s0 + ey * (sg * (tw / 2 + c.gauge / 1000)) + ez * w
+                        sb.member(q - into * 0.02, q + into * (ta + 0.02), c.bolts.dia)                 // bolt into the support
+                    }
+                }
+                for (k in 0 until c.nWeb) {
+                    val w = -len / 2 + c.edge / 1000 + k * c.pitch / 1000
+                    val q = p0 + into * (s0 + c.gauge / 1000) + ez * w
+                    sb.member(q - ey * (tw / 2 + ta + 0.02), q + ey * (tw / 2 + ta + 0.02), c.bolts.dia)  // bolt through the web, double shear
+                }
+                if (detail) sb.label(p0 + into * (s0 + leg) - ez * (len / 2 + 0.1), c.summary, strong = true)
+            }
+            for (bp in steelDet.bases.filter { it.member in ids }) {
+                val m = model.members.first { it.id == bp.member }
+                val ax = FrameSolver.axes(model, m)
+                val ey = V(ax.y.x, ax.y.y, ax.y.z); val ez = V(ax.z.x, ax.z.y, ax.z.z)
+                val p0 = v(model.node(bp.node).pos)
+                val t = bp.t / 1000; val gr = bp.grout / 1000; val up = V(0.0, 0.0, 1.0)
+                sb.solid(Solids.sweep(p0 - up * t, p0, ey, ez, Solids.rectRing(bp.b / 1000, bp.l / 1000)), Mat.STEEL)
+                sb.solid(Solids.sweep(p0 - up * (t + gr), p0 - up * t, ey, ez, Solids.rectRing(bp.b / 1000, bp.l / 1000)), Mat.CONCRETE)
+                val perSide = bp.nBolts / 2
+                for (sw in listOf(-1.0, 1.0)) for (k in 0 until perSide) {
+                    val u = if (perSide == 1) 0.0 else -bp.boltY / 2000 + bp.boltY / 1000 * k / (perSide - 1)
+                    val q = p0 + ey * u + ez * (sw * bp.boltX / 2000)
+                    sb.member(q + up * 0.06, q - up * (bp.embed / 1000 + t + gr), bp.bolts.dia)
+                }
+                if (detail) sb.label(p0 + ez * (bp.l / 2000 + 0.15), bp.summary, strong = true)
             }
         }
         // ---- loads
