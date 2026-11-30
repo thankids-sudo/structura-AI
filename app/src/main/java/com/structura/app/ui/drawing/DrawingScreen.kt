@@ -20,6 +20,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,10 +66,30 @@ fun layerColor(l: Layer): Color = when (l) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DrawingScreen(onBack: () -> Unit) {
-    val inp = DesignSession.beamInput
-    val res = DesignSession.beamResult
     val context = LocalContext.current
-    val drawing = remember(inp, res) { if (inp != null && res != null) BeamDetailer.detail(inp, res) else null }
+    val S = DesignSession
+    val kinds = listOfNotNull(
+        if (S.beamInput != null && S.beamResult != null) "beam" else null,
+        if (S.columnInput != null && S.columnResult != null) "column" else null,
+        if (S.footingInput != null && S.footingResult != null) "footing" else null,
+    )
+    var kind by remember { mutableStateOf(S.drawingKind.takeIf { it in kinds } ?: kinds.firstOrNull() ?: "") }
+    val drawing = remember(kind) {
+        when (kind) {
+            "beam" -> BeamDetailer.detail(S.beamInput!!, S.beamResult!!)
+            "column" -> com.structura.core.drawing.ColumnDetailer.detail(S.columnInput!!, S.columnResult!!)
+            "footing" -> com.structura.core.drawing.FootingDetailer.detail(S.footingInput!!, S.footingResult!!)
+            else -> null
+        }
+    }
+    val report = {
+        when (kind) {
+            "beam" -> com.structura.core.rcc.MemberReports.beam(S.beamInput!!, S.beamResult!!)
+            "column" -> com.structura.core.rcc.MemberReports.column(S.columnInput!!, S.columnResult!!)
+            "footing" -> com.structura.core.rcc.MemberReports.footing(S.footingInput!!, S.footingResult!!)
+            else -> null
+        }
+    }
     var fitKey by remember { mutableStateOf(0) }
 
     Scaffold(
@@ -75,25 +99,31 @@ fun DrawingScreen(onBack: () -> Unit) {
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     IconButton(onClick = { fitKey++ }) { Icon(Icons.Filled.FitScreen, "Fit") }
-                    if (drawing != null && inp != null) IconButton(onClick = {
-                        shareTextFile(
-                            context,
-                            "Beam_${inp.widthB.toInt()}x${inp.overallDepthD.toInt()}.dxf",
-                            "application/dxf",
-                            DxfWriter.write(drawing),
-                            "Structura AI — beam detail (DXF R12)",
-                        )
-                    }) { Icon(Icons.Filled.IosShare, "Export DXF") }
+                    if (drawing != null) {
+                        TextButton(onClick = { report()?.let { com.structura.app.report.PdfExport.share(context, it) } }) { Text("PDF") }
+                        IconButton(onClick = {
+                            shareTextFile(context, drawing.title.replace(Regex("[^A-Za-z0-9]+"), "_") + ".dxf", "application/dxf", DxfWriter.write(drawing),
+                                "Structura AI — ${drawing.title} (DXF R12)")
+                        }) { Icon(Icons.Filled.IosShare, "Export DXF") }
+                    }
                 },
             )
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
+            if (kinds.size > 1) Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                kinds.forEach { k -> FilterChip(kind == k, { kind = k; S.drawingKind = k; fitKey++ }, { Text(k.replaceFirstChar { it.uppercase() }) }) }
+            }
             if (drawing == null) {
-                Text("Design a beam first (RCC ▸ Beam design).", Modifier.padding(16.dp))
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("No designed element yet.", style = MaterialTheme.typography.titleMedium)
+                    Text("Design a beam, column or footing — the detail drawing, DXF and PDF report appear here:")
+                    Text("• RCC ▸ Beam / Column / Isolated footing, then ‘Design’.")
+                    Text("• Main space ▸ Design tab ▸ tap a member (or a support node) ▸ ‘Detail drawing ›’.")
+                }
             } else {
                 Text(
-                    "Pinch to zoom, drag to pan. Export ▸ DXF (AutoCAD R12) keeps the named UCS of each view.",
+                    "${drawing.title} · pinch to zoom, drag to pan. PDF = calculation + checks + drawing + BBS; DXF (AutoCAD R12) keeps a named UCS per view.",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )

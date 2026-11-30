@@ -260,10 +260,12 @@ fun FrameView3D(
     mono: Boolean = false,
     /** Annotations: node numbers, member numbers, section names; grid dimension chains; UCS icon at the origin. */
     annotations: Annotations = Annotations(),
+    /** Results in colour (deformation heat map, red / blue force diagrams, utilisation green → red) even in the B&W look. */
+    resultColors: Boolean = false,
 ) {
     viewDark = dark && !mono
     val annState by rememberUpdatedState(annotations)
-    viewMono = mono
+    viewMono = mono && !resultColors
     val touchCallback by rememberUpdatedState(onTouch)
     var canvasSize by remember { mutableStateOf(Size(1f, 1f)) }
     val tapCallback by rememberUpdatedState(onNodeTap)
@@ -285,8 +287,8 @@ fun FrameView3D(
     val phase = grow.value * (if (animate && (view == ResultView.DEFORMED || view == ResultView.BUCKLING || view == ResultView.MODAL)) osc else 1f)
 
     val ink = if (mono) Color(0xFF111111) else if (dark) Color(0xFFBFD7EA) else Color(0xFF1B2A41)
-    val pos = if (mono) Color(0xFF111111) else Color(0xFFC62828)
-    val neg = if (mono) Color(0xFF7A7A7A) else Color(0xFF1565C0)
+    val pos = if (mono && !resultColors) Color(0xFF111111) else Color(0xFFC62828)
+    val neg = if (mono && !resultColors) Color(0xFF7A7A7A) else Color(0xFF1565C0)
     val loadColor = if (mono) Color(0xFF3A3A3A) else Color(0xFFEF6C00)
     val selColor = if (mono) Color(0xFF000000) else Color(0xFFFFA000)
 
@@ -375,7 +377,7 @@ fun FrameView3D(
                 val pa = pj.screen(model.node(m.i).pos); val pb = pj.screen(model.node(m.j).pos)
                 if (sel && mono) drawLine(Color(0x33000000), pa, pb, 16f)
                 drawLine(
-                    if (sel) selColor else if (u != null) (if (u > 1.0) (if (mono) Color.Black else Color(0xFFD50000)) else shade(u.toFloat())) else if (faded) ink.copy(alpha = 0.25f) else ink,
+                    if (sel) selColor else if (u != null) (if (u > 1.0) (if (mono && !resultColors) Color.Black else Color(0xFFD50000)) else shade(u.toFloat())) else if (faded) ink.copy(alpha = 0.25f) else ink,
                     pa, pb, if (sel) 6f else if (u != null) (if (mono) 2.5f + 4.5f * u.toFloat().coerceAtMost(1.3f) else 7f) else if (faded) 2f else if (mono) 3f else 4f,
                 )
                 if (u != null && mono && u > 1.0) drawLine(Color.White, pa, pb, 2f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 6f)))

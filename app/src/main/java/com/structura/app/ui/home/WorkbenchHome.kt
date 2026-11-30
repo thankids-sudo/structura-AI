@@ -295,6 +295,34 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    /** Re-designs a main-space member with the single-member designer and opens its detail drawing / PDF. */
+    fun openDetail(rd: RccModelDesign.MemberDesign, mem: com.structura.core.fem.Member) {
+        runCatching {
+            val fc = RccModelDesign.fck(mem.material) ?: 25.0
+            if (rd.kind == "Column" || rd.kind == "Raking") {
+                if (rd.circular) { status = "Circular column: detail drawing not available yet — see the 3D tab"; return }
+                val inp = com.structura.core.rcc.ColumnInput(rd.b, rd.d, 40.0, rd.colDia, rd.nb, rd.nd, 8.0, fc, 500.0, max(rd.pu, 1.0), rd.mux, rd.muy, rd.span * 1000)
+                DesignSession.columnInput = inp; DesignSession.columnResult = com.structura.core.rcc.ColumnDesigner.design(inp); DesignSession.drawingKind = "column"
+            } else {
+                val sup = com.structura.core.codes.IS456.Support.entries.firstOrNull { it.label == rd.support } ?: com.structura.core.codes.IS456.Support.SIMPLY_SUPPORTED
+                val inp = com.structura.core.rcc.BeamInput(widthB = rd.b, overallDepthD = rd.d, effectiveSpan = rd.span * 1000, support = sup, fck = fc, fy = 500.0,
+                    factoredMoment = max(max(rd.mu, rd.muHog), 0.5), factoredShear = max(rd.vu, 0.5))
+                DesignSession.beamInput = inp; DesignSession.beamResult = com.structura.core.rcc.BeamDesigner.design(inp); DesignSession.drawingKind = "beam"
+            }
+            onOpen(Routes.RCC_DRAWING)
+        }.onFailure { status = "Detail: ${it.message}" }
+    }
+    fun openFootingDetail(fd: com.structura.core.rcc.FoundationDesign.Result) {
+        runCatching {
+            val col = model.members.firstOrNull { (it.i == fd.node || it.j == fd.node) }
+            val inp = com.structura.core.rcc.FootingInput(fd.pu / 1.5, fd.pu, (col?.section?.b ?: 0.3) * 1000, (col?.section?.h ?: 0.45) * 1000,
+                model.footings[fd.node]?.sbc ?: 200.0, col?.let { RccModelDesign.fck(it.material) } ?: 25.0, 500.0, fd.dia)
+            DesignSession.footingInput = inp; DesignSession.footingResult = com.structura.core.rcc.FootingDesigner.design(inp); DesignSession.drawingKind = "footing"
+            if (fd.type != com.structura.core.fem.FootingType.PAD) status = "${fd.type.label}: the drawing shows the equivalent pad"
+            onOpen(Routes.RCC_DRAWING)
+        }.onFailure { status = "Footing detail: ${it.message}" }
+    }
+
     fun onEditTap(t: TapInfo) {
         val E = ModelEditor
         val proto = model.members.lastOrNull()
@@ -434,7 +462,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 com.structura.app.ui.viz.SceneView(scene, Modifier.fillMaxSize().padding(top = 0.dp, end = 52.dp), mono = true)
             } else FrameView3D(
                 model, if (analyse) shown?.second else null, if (analyse) view else ResultView.MODEL, Modifier.fillMaxSize(), animate = true, camera = camera,
-                memberUtil = util, dark = false, mono = true,
+                memberUtil = util, dark = false, mono = true, resultColors = mode == Mode.ANALYSE || mode == Mode.DESIGN,
                 loadCase = if (mode == Mode.LOADS) loadCase else "", reveal = reveal.value,
                 doubleTapFit = mode != Mode.EDIT && mode != Mode.LOADS, onTouch = { hint = false },
                 workPlane = if (mode == Mode.EDIT) WorkPlane(plane, wpOff, snap, visible = true) else null,
@@ -647,7 +675,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                     if (rd.kind == "Beam") { Kv("Bottom (sagging)", rd.bottom); Kv("Top (hogging)", rd.top); Kv("Stirrups", rd.stirrups); Kv("l/d basis", rd.support) }
                                     rd.checks.forEach { CheckRow(it) }
                                     Strip(pad = false) {
-                                        if (rd.kind == "Beam") Pill("Full beam design ›", false) { DesignSession.prefill = DesignSession.Prefill(rd.b, rd.d, rd.span, max(rd.mu, rd.muHog), rd.vu); onOpen(Routes.RCC_BEAM) }
+                                        Pill("Detail drawing ›", true) { openDetail(rd, im) }
+                                        if (rd.kind != "Column" && rd.kind != "Raking") Pill("Full beam design ›", false) { DesignSession.prefill = DesignSession.Prefill(rd.b, rd.d, rd.span, max(rd.mu, rd.muHog), rd.vu); onOpen(Routes.RCC_BEAM) }
                                         else Pill("Column designer ›", false) { onOpen(Routes.RCC_COLUMN) }
                                     }
                                 }
@@ -679,6 +708,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         val fd = footings.firstOrNull { it.node == inode.id || it.partner == inode.id }
                         if (fd != null) {
                             Text(fd.summary, color = InkB, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Pill("Footing detail drawing ›", true) { openFootingDetail(fd) }
                             fd.checks.forEach { CheckRow(it) }
                         } else Text(if (rcc == null) "Open Design to size the footing" else "—", color = Grey, fontSize = 12.sp)
                         if (spec.type == com.structura.core.fem.FootingType.COMBINED) Kv("Combined with", "N${spec.partner}")

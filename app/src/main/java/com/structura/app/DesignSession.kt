@@ -13,6 +13,12 @@ import java.io.File
 object DesignSession {
     var beamInput: BeamInput? = null
     var beamResult: BeamResult? = null
+    var columnInput: com.structura.core.rcc.ColumnInput? = null
+    var columnResult: com.structura.core.rcc.ColumnResult? = null
+    var footingInput: com.structura.core.rcc.FootingInput? = null
+    var footingResult: com.structura.core.rcc.FootingResult? = null
+    /** Which detail the drawing screen opens with: "beam", "column" or "footing". */
+    var drawingKind = "beam"
 
     /** Values handed over from the FEM screen to the beam designer (mm, m, kN·m, kN). */
     data class Prefill(val b: Double, val d: Double, val spanM: Double, val mu: Double, val vu: Double)

@@ -114,6 +114,8 @@ fun BeamDesignScreen(onBack: () -> Unit, onDrawing: () -> Unit) {
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     result?.let { r ->
+                        DesignSession.beamInput?.let { bi -> androidx.compose.material3.TextButton(onClick = {
+                            com.structura.app.report.PdfExport.share(context, com.structura.core.rcc.MemberReports.beam(bi, r)) }) { Text("PDF") } }
                         IconButton(onClick = {
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"

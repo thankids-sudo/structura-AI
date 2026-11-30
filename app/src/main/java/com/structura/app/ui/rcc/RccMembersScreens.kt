@@ -1,5 +1,8 @@
 package com.structura.app.ui.rcc
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.border
+import com.structura.app.DesignSession
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -238,6 +241,8 @@ fun ColumnScreen(onBack: () -> Unit) = RccScaffold("RCC Column — IS 456", onBa
             String.format(Locale.US, "Design Mux = %.2f, Muy = %.2f kN·m · capacities Mux1 = %.2f, Muy1 = %.2f kN·m", r.muxDesign, r.muyDesign, r.mux1, r.muy1),
             String.format(Locale.US, "Interaction = %.3f (αn = %.2f) · ties φ%d @ %d c/c", r.interaction, r.alphaN, inp.tieDia.toInt(), r.tiePitch.toInt()),
         ), r.checks, r.steps)
+        DesignSession.columnInput = inp; DesignSession.columnResult = r
+        DetailAndReport(remember(inp, r) { com.structura.core.drawing.ColumnDetailer.detail(inp, r) }) { com.structura.core.rcc.MemberReports.column(inp, r) }
         BbsTable(BarBendingSchedule.column(inp, r), "column")
     }
 }
@@ -295,6 +300,28 @@ fun FootingScreen(onBack: () -> Unit) = RccScaffold("Isolated footing — IS 456
             String.format(Locale.US, "Service pressure: qmax %.1f, qmin %.1f kN/m²", r.qMaxService, r.qMinService),
             String.format(Locale.US, "qu = %.1f kN/m² · bars ∥ L: %d-φ%d @ %d · bars ∥ B: %d-φ%d @ %d", r.qu, r.barsL, inp.barDia.toInt(), r.spacingL.toInt(), r.barsB, inp.barDia.toInt(), r.spacingB.toInt()),
         ), r.checks, r.steps)
+        DesignSession.footingInput = inp; DesignSession.footingResult = r
+        DetailAndReport(remember(inp, r) { com.structura.core.drawing.FootingDetailer.detail(inp, r) }) { com.structura.core.rcc.MemberReports.footing(inp, r) }
         BbsTable(BarBendingSchedule.footing(inp, r), "footing")
+    }
+}
+
+
+/** Detail drawing (pinch / pan) with DXF and PDF report buttons. */
+@Composable
+private fun DetailAndReport(drawing: com.structura.core.drawing.Drawing, report: () -> com.structura.core.report.ReportDoc) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var fit by remember { mutableStateOf(0) }
+    Text("Detail drawing", style = MaterialTheme.typography.titleMedium)
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().height(380.dp).border(1.dp, MaterialTheme.colorScheme.outline)) {
+        com.structura.app.ui.drawing.DrawingCanvas(drawing, fit, Modifier.fillMaxSize())
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { com.structura.app.report.PdfExport.share(context, report()) }, modifier = Modifier.weight(1f)) { Text("↓ PDF report") }
+        androidx.compose.material3.OutlinedButton(onClick = {
+            com.structura.app.shareTextFile(context, drawing.title.replace(Regex("[^A-Za-z0-9]+"), "_") + ".dxf", "application/dxf",
+                com.structura.core.drawing.DxfWriter.write(drawing), "Structura AI — ${drawing.title} (DXF R12)")
+        }, modifier = Modifier.weight(1f)) { Text("↓ DXF") }
+        androidx.compose.material3.OutlinedButton(onClick = { fit++ }) { Text("Fit") }
     }
 }
