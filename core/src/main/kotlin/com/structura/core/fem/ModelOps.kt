@@ -204,6 +204,7 @@ object ModelOps {
             pointLoads = base.pointLoads + add.pointLoads.map { it.copy(member = it.member + m0) },
             planeXZ = base.planeXZ && add.planeXZ && base.nodes.isEmpty(),
             roles = base.roles + add.roles.mapKeys { it.key + m0 },
+            cad = base.cad + add.cad.map { e -> e.copy(pts = e.pts.map { it + offset }) },
             footings = base.footings + add.footings.entries.associate { (n, f) -> n + n0 to f.copy(partner = f.partner?.let { it + n0 }) },
         )
         val merged = merge(joined)

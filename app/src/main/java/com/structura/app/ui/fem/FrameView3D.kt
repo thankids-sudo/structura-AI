@@ -270,7 +270,8 @@ fun FrameView3D(
     val tapInfoCallback by rememberUpdatedState(onTap)
     val wpState by rememberUpdatedState(workPlane)
     val modelState by rememberUpdatedState(model)
-    fun extras(m: FrameModel): List<Vec3> = workPlane?.let { wp -> gridCorners(m, wp).toList() } ?: emptyList()
+    fun extras(m: FrameModel): List<Vec3> = (workPlane?.let { wp -> gridCorners(m, wp).toList() } ?: emptyList()) +
+        (if (annotations.cad) cadExtent(m) else emptyList())
 
     val grow = remember { Animatable(1f) }
     LaunchedEffect(results) {
@@ -317,7 +318,7 @@ fun FrameView3D(
                     val m = modelState
                     val wp = wpState
                     val pj = Projector(m, camera.yaw, camera.pitch, camera.zoom, canvasSize.width, canvasSize.height,
-                        wp?.let { gridCorners(m, it).toList() } ?: emptyList(), camera.panX, camera.panY)
+                        (wp?.let { gridCorners(m, it).toList() } ?: emptyList()) + (if (annState.cad) cadExtent(m) else emptyList()), camera.panX, camera.panY)
                     // a tap on a dimension value (when dimensions are shown) edits that dimension
                     if (annState.dimensions && tapInfoCallback != null) {
                         val dh = dimSegments(m).map { d -> d to (((pj.screen(d.a) + pj.screen(d.b)) / 2f) - tap).getDistance() }.filter { it.second < 46f }.minByOrNull { it.second }
@@ -346,6 +347,7 @@ fun FrameView3D(
             val pj = Projector(model, camera.yaw, camera.pitch, camera.zoom, size.width, size.height, extras(model), camera.panX, camera.panY)
             val modelSize = pj.modelSize
             workPlane?.takeIf { it.visible }?.let { grid(pj, model, it) }
+            if (annotations.cad && model.cad.isNotEmpty()) drawCad(pj, model)
             axesTriad(pj)
 
             val faded = view != ResultView.MODEL
@@ -640,7 +642,56 @@ private fun DrawScope.legend(maxD: Double) {
 data class Annotations(
     val nodeIds: Boolean = false, val memberIds: Boolean = false, val sections: Boolean = false,
     val dimensions: Boolean = false, val ucs: Boolean = true, val ucsOrigin: Vec3 = Vec3(0.0, 0.0, 0.0),
+    /** Draw the CAD layer (survey / DXF) under the frame. */
+    val cad: Boolean = true,
 )
+
+/** Corners of the CAD layer's extent (so the view fits the drawing too). */
+fun cadExtent(m: FrameModel): List<Vec3> {
+    if (m.cad.isEmpty()) return emptyList()
+    val ps = m.cad.flatMap { e -> if (e.kind == com.structura.core.fem.CadKind.CIRCLE || e.kind == com.structura.core.fem.CadKind.ARC) e.pts.take(1).flatMap { c -> listOf(c + Vec3(e.r, e.r, 0.0), c - Vec3(e.r, e.r, 0.0)) } else e.pts }
+    val xs = listOf(ps.minOf { it.x }, ps.maxOf { it.x }); val ys = listOf(ps.minOf { it.y }, ps.maxOf { it.y }); val zs = listOf(ps.minOf { it.z }, ps.maxOf { it.z })
+    return xs.flatMap { x -> ys.flatMap { y -> zs.map { z -> Vec3(x, y, z) } } }
+}
+
+/** Snap points of the CAD layer: line / polyline vertices and midpoints, circle centres. */
+fun cadSnapPoints(m: FrameModel): List<Vec3> = m.cad.flatMap { e ->
+    when (e.kind) {
+        com.structura.core.fem.CadKind.LINE, com.structura.core.fem.CadKind.PLINE -> {
+            val segs = e.pts.zipWithNext() + (if (e.closed && e.pts.size > 2) listOf(e.pts.last() to e.pts.first()) else emptyList())
+            e.pts + segs.map { (a, b) -> (a + b) * 0.5 }
+        }
+        com.structura.core.fem.CadKind.CIRCLE, com.structura.core.fem.CadKind.ARC -> e.pts.take(1)
+        else -> emptyList()
+    }
+}
+
+private fun DrawScope.drawCad(pj: Projector, model: FrameModel) {
+    val col = if (viewMono) Color(0xFF9A9A9A) else Color(0xFF6B8CA8)
+    val paint = Paint().apply { textSize = 18f; isAntiAlias = true; color = col.toArgb() }
+    for (e in model.cad) when (e.kind) {
+        com.structura.core.fem.CadKind.LINE, com.structura.core.fem.CadKind.PLINE -> {
+            for ((a, b) in e.pts.zipWithNext()) drawLine(col, pj.screen(a), pj.screen(b), if (e.layer == "WALLS") 2.2f else 1.2f)
+            if (e.closed && e.pts.size > 2) drawLine(col, pj.screen(e.pts.last()), pj.screen(e.pts.first()), if (e.layer == "WALLS") 2.2f else 1.2f)
+        }
+        com.structura.core.fem.CadKind.CIRCLE, com.structura.core.fem.CadKind.ARC -> {
+            val c = e.pts.firstOrNull() ?: continue
+            val a0 = if (e.kind == com.structura.core.fem.CadKind.ARC) e.a0 else 0.0
+            var a1 = if (e.kind == com.structura.core.fem.CadKind.ARC) e.a1 else 2 * Math.PI
+            if (a1 < a0) a1 += 2 * Math.PI
+            val n = 28
+            val pts = (0..n).map { k -> val t = a0 + (a1 - a0) * k / n; pj.screen(c + Vec3(e.r * kotlin.math.cos(t), e.r * kotlin.math.sin(t), 0.0)) }
+            for ((p, q) in pts.zipWithNext()) drawLine(col, p, q, 1.2f)
+        }
+        com.structura.core.fem.CadKind.TEXT -> e.pts.firstOrNull()?.let { p -> val s = pj.screen(p); drawIntoCanvas { it.nativeCanvas.drawText(e.text, s.x, s.y, paint) } }
+        com.structura.core.fem.CadKind.DIM -> if (e.pts.size >= 2) {
+            val a = pj.screen(e.pts[0]); val b = pj.screen(e.pts[1])
+            drawLine(col, a, b, 1f)
+            val mid = (a + b) / 2f
+            drawIntoCanvas { it.nativeCanvas.drawText(String.format(java.util.Locale.US, "%.0f", (e.pts[1] - e.pts[0]).length * 1000), mid.x, mid.y - 4, paint) }
+        }
+    }
+}
 
 private fun DrawScope.annotate(pj: Projector, model: FrameModel, an: Annotations, ink: Color) {
     if (model.nodes.isEmpty()) return

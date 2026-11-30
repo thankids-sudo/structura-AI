@@ -414,6 +414,8 @@ data class FrameModel(
     val roles: Map<Int, MemberRole> = emptyMap(),
     /** Foundation per support node id (isolated pad / sloped, combined with a partner node). */
     val footings: Map<Int, FootingSpec> = emptyMap(),
+    /** CAD layer drawn under the frame (survey plans from LaserPlan, DXF drawings): not analysed, used for tracing and snapping. */
+    val cad: List<CadEnt> = emptyList(),
 ) {
     /** Load cases present in this model (DL is always present when self-weight is on). */
     val loadCases: Set<String>
@@ -453,3 +455,17 @@ enum class FootingType(val label: String) {
 
 /** Foundation at a support node; [partner] is the second column node of a combined footing. */
 data class FootingSpec(val type: FootingType = FootingType.PAD, val sbc: Double = 200.0, val partner: Int? = null, val depthBelow: Double = 1.5)
+
+
+/** CAD entity kinds of the drawing layer. */
+enum class CadKind { LINE, PLINE, CIRCLE, ARC, TEXT, DIM }
+
+/**
+ * One CAD entity of the drawing layer, in metres, model axes (z = level of the floor it belongs to).
+ * LINE / PLINE use [pts] ([closed] polylines); CIRCLE / ARC use pts[0] as centre with [r] and angles [a0]–[a1] (rad);
+ * TEXT uses pts[0] and [text] with height [h]; DIM uses pts[0], pts[1] (measured points) and pts[2] (dimension line).
+ */
+data class CadEnt(
+    val kind: CadKind, val pts: List<Vec3>, val layer: String = "0", val closed: Boolean = false,
+    val r: Double = 0.0, val a0: Double = 0.0, val a1: Double = 0.0, val text: String = "", val h: Double = 0.15,
+)

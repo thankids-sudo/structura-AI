@@ -1,6 +1,7 @@
 package com.structura.app.ui.home
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -204,6 +205,14 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var dimEdit by remember { mutableStateOf<com.structura.app.ui.fem.DimSeg?>(null) }
     var lenEdit by remember { mutableStateOf<Int?>(null) }
     var coordEdit by remember { mutableStateOf<Int?>(null) }
+    var lpDoc by remember { mutableStateOf<com.structura.core.plan.LaserPlanImport.Doc?>(null) }
+    var showCad by remember { mutableStateOf(true) }
+    /** Snap a picked point to the nearest CAD vertex / midpoint / centre within 0.35 m (object snap). */
+    fun cadSnap(p: Vec3): Vec3 {
+        if (!showCad || model.cad.isEmpty()) return p
+        val c = com.structura.app.ui.fem.cadSnapPoints(model).minByOrNull { (it - p).length } ?: return p
+        return if ((c - p).length <= 0.35) c else p
+    }
     var wallT by remember { mutableStateOf("230") }
     var wallH by remember { mutableStateOf("3.0") }
     var steel by remember(model) { mutableStateOf<List<SteelModelCheck.MemberCheck>>(emptyList()) }
@@ -298,10 +307,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 }
                 status = "${sel.members.size} members, ${sel.nodes.size} nodes selected"
             }
-            DrawTool.NODE -> t.planePoint?.let { p -> val (m, id) = E.addNode(model, p); if (m !== model) commit(m, "Node N$id") } ?: run { status = "Turn the view — the work plane is edge-on" }
+            DrawTool.NODE -> t.planePoint?.let { cadSnap(it) }?.let { p -> val (m, id) = E.addNode(model, p); if (m !== model) commit(m, "Node N$id") } ?: run { status = "Turn the view — the work plane is edge-on" }
             DrawTool.MEMBER -> {
                 var m = model
-                val target = t.node ?: t.planePoint?.let { p -> E.addNode(m, p).also { m = it.first }.second }
+                val target = t.node ?: t.planePoint?.let { cadSnap(it) }?.let { p -> E.addNode(m, p).also { m = it.first }.second }
                 if (target == null) { status = "Tap a node or the grid"; return }
                 val p0 = pending
                 when {
@@ -358,6 +367,13 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     val importer = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) runCatching {
             val text = context.contentResolver.openInputStream(uri)!!.bufferedReader().readText()
+            if (com.structura.core.plan.LaserPlanImport.isLaserPlan(text)) { lpDoc = com.structura.core.plan.LaserPlanImport.read(text); return@runCatching }
+            if (text.contains("ENTITIES") && text.contains("SECTION")) {
+                val plan = com.structura.core.plan.DxfReader.read(text)
+                val cad = com.structura.core.plan.LaserPlanImport.cadFromDxf(plan, ucs.z)
+                commit(model.copy(cad = model.cad + cad), "DXF: ${cad.size} entities on the CAD layer (${plan.unitName}) at z = ${fmtL(ucs.z)} — trace members over it in Edit (object snap 0.35 m)")
+                showCad = true; mode = Mode.EDIT; camera.top(); plane = Plane.XY; return@runCatching
+            }
             val (m, note) = when {
                 text.trimStart().startsWith("{") -> com.structura.app.ui.studio.ProjectJson.read(text) to "Structura project"
                 text.uppercase().contains("JOINT COORD") -> com.structura.core.fem.StaadImport.read(text).let { it.model to it.notes.joinToString("; ") }
@@ -384,7 +400,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text("Projects") }, { menu = false; onOpen(Routes.PROJECTS) })
                     DropdownMenuItem({ Text("Full report — analysis, all members, footings (PDF)") }, { menu = false; report() })
-                    DropdownMenuItem({ Text("Import STAAD .std / Structura .json") }, { menu = false; importer.launch("*/*") })
+                    DropdownMenuItem({ Text("Import LaserPlan survey / STAAD .std / DXF / .json") }, { menu = false; importer.launch("*/*") })
+                    if (model.cad.isNotEmpty()) DropdownMenuItem({ Text("Clear the CAD layer (${model.cad.size} entities)") }, { menu = false; commit(model.copy(cad = emptyList()), "CAD layer cleared") })
                     DropdownMenuItem({ Text("Import DXF / PDF / photo plan → structure") }, { menu = false; onOpen(Routes.PLAN) })
                     DropdownMenuItem({ Text("Validation list") }, { menu = false; if (validation == null) { mode = Mode.DESIGN }; showValidation = true })
                     DropdownMenuItem({ Text("3D Studio (panels, floor loads, modal, buckling)") }, { menu = false; onOpen(Routes.STUDIO) })
@@ -425,7 +442,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 selectedNode = inspN, selectedMember = inspM, pendingNode = pending,
                 selectedNodes = sel.nodes, selectedMembers = sel.members,
                 annotations = com.structura.app.ui.fem.Annotations(nodeIds = annLevel >= 1, memberIds = annLevel >= 1, sections = annLevel >= 2,
-                    dimensions = dims, ucs = true, ucsOrigin = ucs),
+                    dimensions = dims, ucs = true, ucsOrigin = ucs, cad = showCad),
             )
             // caption
             val caption = when (mode) {
@@ -444,6 +461,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 Square("⤢") { camera.fit() }
                 Square(when (annLevel) { 0 -> "Aa"; 1 -> "N/M"; else -> "Sec" }) { annLevel = (annLevel + 1) % 3 }
                 Square(if (dims) "↔✓" else "↔") { dims = !dims }
+                if (model.cad.isNotEmpty()) Square(if (showCad) "CAD✓" else "CAD") { showCad = !showCad }
                 Square(if (solid) "▣✓" else "▣") { solid = !solid; if (solid && rcc == null && results != null) runDesign() }
             }
             // phase rail (model mode)
@@ -697,6 +715,22 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    lpDoc?.let { doc ->
+        LaserPlanDialog(doc, onDismiss = { lpDoc = null }) { o, how ->
+            runCatching {
+                when (how) {
+                    2 -> { commit(model.copy(cad = model.cad + doc.cad), "LaserPlan drawing: ${doc.cad.size} entities on the CAD layer"); showCad = true }
+                    else -> {
+                        val fr = com.structura.core.plan.LaserPlanImport.toFrame(doc, o)
+                        val m2 = if (how == 1 && model.nodes.isNotEmpty()) ModelOps.append(model, fr.model, Vec3(model.nodes.maxOf { it.x } + 5.0, 0.0, 0.0)).first else fr.model
+                        commit(m2, "LaserPlan → frame: " + fr.notes.joinToString(" · "))
+                        mode = Mode.MODEL; camera.iso(); showCad = true; dims = true
+                    }
+                }
+            }.onFailure { status = "LaserPlan: ${it.message}" }
+            lpDoc = null
+        }
+    }
     dimEdit?.let { d ->
         DimensionDialog(d, model, onDismiss = { dimEdit = null }) { m2, msg -> commit(m2, msg); dimEdit = null }
     }
@@ -764,6 +798,51 @@ private fun num(s: String) = s.replace(',', '.').toDoubleOrNull() ?: 0.0
 /** Length in the display unit (m or ft) with the unit. */
 private fun fmtL(m: Double) = String.format(java.util.Locale.US, "%.3f %s", m / Units.len, if (Units.imperial) "ft" else "m")
 private fun showL(m: Double) = String.format(java.util.Locale.US, "%.3f", m / Units.len)
+
+@Composable
+private fun LaserPlanDialog(doc: com.structura.core.plan.LaserPlanImport.Doc, onDismiss: () -> Unit, onApply: (com.structura.core.plan.LaserPlanImport.Options, Int) -> Unit) {
+    val f = remember { mutableStateMapOf("colB" to "230", "colD" to "450", "beamB" to "230", "beamD" to "450", "plB" to "230", "plD" to "300",
+        "span" to "5.0", "llF" to "2.0", "llR" to "1.5", "sbc" to "200", "fck" to "25", "depth" to "1.5") }
+    var how by remember { mutableStateOf(0) }
+    var plinth by remember { mutableStateOf(true) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("LaserPlan survey → structure") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${doc.name}: ${doc.rooms.size} rooms on ${doc.floors.joinToString()} · ${doc.rooms.sumOf { it.walls.size }} measured walls · ${doc.cad.size} CAD entities · slab ${fmt0(doc.slabT * 1000)} mm", fontSize = 13.sp)
+                listOf("Frame from the survey (replace the model)", "Frame from the survey (add beside the model)", "Drawing only (CAD layer to trace over)").forEachIndexed { k, t ->
+                    Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.RadioButton(how == k, { how = k }); Text(t, fontSize = 13.sp) } }
+                if (how != 2) {
+                    @Composable fun pair(l: String, a: String, b: String) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        androidx.compose.material3.OutlinedTextField(f[a]!!, { f[a] = it }, label = { Text("$l b (mm)") }, singleLine = true, modifier = Modifier.weight(1f),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                        androidx.compose.material3.OutlinedTextField(f[b]!!, { f[b] = it }, label = { Text("D (mm)") }, singleLine = true, modifier = Modifier.weight(1f),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                    }
+                    @Composable fun one(l: String, k: String) = androidx.compose.material3.OutlinedTextField(f[k]!!, { f[k] = it }, label = { Text(l) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                    pair("Column", "colB", "colD"); pair("Beam", "beamB", "beamD")
+                    Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(plinth, { plinth = it }); Text("  plinth beams under ground-floor walls", fontSize = 13.sp) }
+                    if (plinth) pair("Plinth beam", "plB", "plD")
+                    one("Largest beam span (m) — extra columns on longer walls", "span")
+                    one("Live load on floors (kN/m²) — IS 875-2 Table 1: residential 2.0, office 2.5–4.0", "llF")
+                    one("Live load on the roof (kN/m²) — IS 875-2 Table 2: accessible 1.5", "llR")
+                    one("Concrete grade fck (MPa)", "fck"); one("Founding depth below plinth (m)", "depth"); one("SBC (kN/m²)", "sbc")
+                    Text("Columns at main-wall corners, beams on every main wall at each floor, wall loads from the measured walls less openings (20 kN/m³), slab DL 25·t + 1.0 and LL distributed to the beams by the 45° rule (IS 456 Cl. 24.5), pad footings. Check the column grid before designing.", color = Grey, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            fun v(k: String, d: Double) = num(f[k] ?: "").takeIf { it > 0 } ?: d
+            onApply(com.structura.core.plan.LaserPlanImport.Options(
+                colB = v("colB", 230.0) / 1000, colD = v("colD", 450.0) / 1000, beamB = v("beamB", 230.0) / 1000, beamD = v("beamD", 450.0) / 1000,
+                plinthB = v("plB", 230.0) / 1000, plinthD = v("plD", 300.0) / 1000, fck = v("fck", 25.0), maxSpan = v("span", 5.0),
+                depthBelow = v("depth", 1.5), liveFloor = v("llF", 2.0), liveRoof = v("llR", 1.5), sbc = v("sbc", 200.0), plinth = plinth), how)
+        }) { Text(if (how == 2) "Add drawing" else "Build structure") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
 
 @Composable
 private fun DimensionDialog(d: com.structura.app.ui.fem.DimSeg, model: FrameModel, onDismiss: () -> Unit, onApply: (FrameModel, String) -> Unit) {

@@ -12,6 +12,7 @@ import com.structura.core.fem.Section
 import com.structura.core.fem.Support
 import org.json.JSONArray
 import org.json.JSONObject
+import com.structura.core.fem.Vec3
 
 /**
  * Structura AI project file (*.structura.json). Plain JSON so colleagues can read or edit it;
@@ -53,6 +54,10 @@ object ProjectJson {
             JSONObject().put("id", it.id).put("nodes", JSONArray(it.nodes)).put("t", it.t).put("E", it.e).put("G", it.g)
                 .put("nu", it.nu).put("gamma", it.gamma).put("pressure", it.pressure).put("case", it.case).put("name", it.name)
         }))
+        o.put("cad", JSONArray(m.cad.map { e ->
+            JSONObject().put("k", e.kind.name).put("l", e.layer).put("c", e.closed).put("r", e.r).put("a0", e.a0).put("a1", e.a1).put("t", e.text).put("h", e.h)
+                .put("p", JSONArray(e.pts.map { JSONArray(listOf(it.x, it.y, it.z)) }))
+        }))
         o.put("roles", JSONObject().apply { m.roles.forEach { (k, v) -> put(k.toString(), v.name) } })
         o.put("footings", JSONObject().apply { m.footings.forEach { (k, f) ->
             put(k.toString(), JSONObject().put("type", f.type.name).put("sbc", f.sbc).put("depthBelow", f.depthBelow).apply { f.partner?.let { put("partner", it) } }) } })
@@ -91,6 +96,12 @@ object ProjectJson {
                     s.optJSONArray("inclination")?.let { k -> (0 until 3).map { k.getDouble(it) } })
             },
             planeXZ = o.optBoolean("planeXZ", false),
+            cad = o.optJSONArray("cad")?.let { arr -> (0 until arr.length()).mapNotNull { k -> runCatching {
+                val e = arr.getJSONObject(k); val ps = e.getJSONArray("p")
+                com.structura.core.fem.CadEnt(com.structura.core.fem.CadKind.valueOf(e.getString("k")),
+                    (0 until ps.length()).map { q -> ps.getJSONArray(q).let { v -> Vec3(v.getDouble(0), v.getDouble(1), v.getDouble(2)) } },
+                    e.optString("l", "0"), e.optBoolean("c"), e.optDouble("r", 0.0), e.optDouble("a0", 0.0), e.optDouble("a1", 0.0), e.optString("t", ""), e.optDouble("h", 0.15))
+            }.getOrNull() } } ?: emptyList(),
             roles = o.optJSONObject("roles")?.let { r -> r.keys().asSequence().mapNotNull { k -> runCatching { k.toInt() to com.structura.core.fem.MemberRole.valueOf(r.getString(k)) }.getOrNull() }.toMap() } ?: emptyMap(),
             footings = o.optJSONObject("footings")?.let { r -> r.keys().asSequence().mapNotNull { k -> runCatching {
                 val f = r.getJSONObject(k)
