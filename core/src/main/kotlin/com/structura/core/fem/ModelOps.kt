@@ -46,7 +46,8 @@ object ModelOps {
                 if (i == j || model.members.any { (it.i == i && it.j == j) || (it.i == j && it.j == i) }) continue
                 val id = ModelEditor.nextMemberId(model)
                 model = model.copy(members = model.members + mem.copy(id = id, i = i, j = j),
-                    roles = m.roles[mem.id]?.let { r -> model.roles + (id to r) } ?: model.roles)
+                    roles = m.roles[mem.id]?.let { r -> model.roles + (id to r) } ?: model.roles,
+                    sunshades = m.sunshades[mem.id]?.let { r -> model.sunshades + (id to r) } ?: model.sunshades)
                 newMembers += id
                 if (withLoads) model = model.copy(
                     memberLoads = model.memberLoads + m.memberLoads.filter { it.member == mem.id }.map { it.copy(member = id) },
@@ -94,11 +95,16 @@ object ModelOps {
         return tidy(model)
     }
 
+    /** Sunshade (chajja) on lintels: projection m (0 removes); members get the LINTEL role. */
+    fun setSunshade(m: FrameModel, members: Set<Int>, projection: Double): FrameModel =
+        if (projection <= 0) m.copy(sunshades = m.sunshades - members)
+        else m.copy(sunshades = m.sunshades + members.associateWith { projection }, roles = m.roles + members.associateWith { MemberRole.LINTEL })
+
     /** Drops roles / footings that refer to deleted members / unsupported nodes. */
     fun tidy(m: FrameModel): FrameModel {
         val ids = m.members.map { it.id }.toSet(); val sup = m.supports.map { it.node }.toSet(); val ns = m.nodes.map { it.id }.toSet()
-        return if (m.roles.keys.all { it in ids } && m.footings.keys.all { it in sup } && m.slabs.all { sl -> sl.nodes.all { it in ns } }) m
-        else m.copy(roles = m.roles.filterKeys { it in ids }, footings = m.footings.filterKeys { it in sup }, slabs = m.slabs.filter { sl -> sl.nodes.all { it in ns } })
+        return if (m.roles.keys.all { it in ids } && m.sunshades.keys.all { it in ids } && m.footings.keys.all { it in sup } && m.slabs.all { sl -> sl.nodes.all { it in ns } }) m
+        else m.copy(roles = m.roles.filterKeys { it in ids }, sunshades = m.sunshades.filterKeys { it in ids }, footings = m.footings.filterKeys { it in sup }, slabs = m.slabs.filter { sl -> sl.nodes.all { it in ns } })
     }
 
     fun setRole(m: FrameModel, members: Set<Int>, role: MemberRole) =
@@ -153,6 +159,7 @@ object ModelOps {
             memberLoads = m.memberLoads.filter { it.member in alive }, pointLoads = m.pointLoads.filter { it.member in alive },
             panels = m.panels.map { p -> p.copy(nodes = p.nodes.map { map.getValue(it) }) },
             roles = m.roles.filterKeys { it in alive },
+            sunshades = m.sunshades.filterKeys { it in alive },
             slabs = m.slabs.map { sl -> sl.copy(nodes = sl.nodes.map { map.getValue(it) }) }.filter { it.nodes.toSet().size == 4 },
             footings = m.footings.entries.associate { (n, f) -> map.getValue(n) to f.copy(partner = f.partner?.let { map[it] }) },
         )
@@ -206,6 +213,8 @@ object ModelOps {
             pointLoads = base.pointLoads + add.pointLoads.map { it.copy(member = it.member + m0) },
             planeXZ = base.planeXZ && add.planeXZ && base.nodes.isEmpty(),
             roles = base.roles + add.roles.mapKeys { it.key + m0 },
+            sunshades = base.sunshades + add.sunshades.mapKeys { it.key + m0 },
+            arch = base.arch ?: add.arch?.let { a -> a.copy(x0 = a.x0 + offset.x, x1 = a.x1 + offset.x, y0 = a.y0 + offset.y, y1 = a.y1 + offset.y, z = a.z + offset.z) },
             cad = base.cad + add.cad.map { e -> e.copy(pts = e.pts.map { it + offset }) },
             slabs = base.slabs + add.slabs.map { sl -> sl.copy(id = sl.id + (base.slabs.maxOfOrNull { it.id } ?: 0), nodes = sl.nodes.map { it + n0 }) },
             footings = base.footings + add.footings.entries.associate { (n, f) -> n + n0 to f.copy(partner = f.partner?.let { it + n0 }) },

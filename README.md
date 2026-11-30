@@ -252,6 +252,11 @@ One rule set used by the main-space 3D, the 2D detail drawings, the BBS and the 
 - Column bases: slab base plate (bearing 0.6 fck incl. base moment, Cl. 7.4.3.1 thickness ≥ tf), ≥ 4 HD bolts, tension from the moment, embedment ≥ max(450, Ld, 20d), 40 mm non-shrink grout.
 - Main space: rolled profiles, cleats, bolts and base plates in Solid view; steel inspector → connections, Cleat / Base plate detail (DXF, PDF). Note: SP 16 is the IS 456 design-aids handbook (RCC); steel follows IS 800 and SP 6.
 
+## Lintel + sunshade, godown arch roof, footings in 3D
+- **Sunshade (chajja)** on a lintel: member inspector → Role ▾ / Sunshade ▾ (450–1200 mm) or Edit → Sunshade on lintels ▾. Design per metre (core/rcc/Sunshade): root ≥ p/7 + cover (≥ 100), tip 75 mm, top steel anchored Ld into the lintel, 0.12 % distribution; the lintel gets the sunshade load and the torsion checks of IS 456 Cl. 41.
+- **Godown** (⋯ → New godown): span 9–24 m, bays, eaves height, arch rise span/4–span/8, tie rods on/off, walls on plinth beams. The arch roof rests on RCC gutter channels over the eave beams; eave beams carry the sheet DL, curved-roof live load (IS 875-2), water in the gutter and, without ties, the thrust H = wL²/8h. Check the sheet itself in Roof ▸ Arch roof. "Add self-supporting arch roof over this model" puts the same roof on the top beams of any frame.
+- **Footings in Solid view** sit at the founding depth (node inspector → Founding depth ▾, default 1.5 m) on a PCC bed, with a column pedestal up to the support node.
+
 ## Maintaining
 
 - To add a new code table, put it in `core/codes/` with the clause in its KDoc.

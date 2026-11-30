@@ -228,6 +228,11 @@ object RccModelDesign {
             MemberRole.LINTEL -> {
                 checks += DesignCheck("Lintel bearing", "each end", "≥ max(150 mm, span/10) on masonry", Status.INFO, "practice (IS 1905 bearing)")
                 checks += DesignCheck("Lintel load", "masonry within the 60° triangle", "Loads → Wall load on a lintel applies the triangular load; add slab load if the triangle is cut by a slab", Status.INFO, "practice")
+                model.sunshades[mem.id]?.let { proj ->
+                    val ss = com.structura.core.rcc.Sunshade.design(proj * 1000, b, fc, fy)
+                    checks += ss.checks.map { it.copy(item = "Sunshade: ${it.item}") }
+                    checks += com.structura.core.rcc.Sunshade.lintelTorsion(ss, len, b, d, d - 25 - 8 - 6, e.vz, max(e.myPos, e.myNeg), sag.muLim, fc)
+                }
             }
             else -> {}
         }

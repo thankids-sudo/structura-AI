@@ -43,22 +43,46 @@ object ModelScenes {
             val xs = model.nodes.map { it.x }; val ys = model.nodes.map { it.y }; val z0 = model.nodes.minOf { it.z }
             sb.solid(Solids.box((xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2, z0 - 0.04, z0, xs.max() - xs.min() + 4, ys.max() - ys.min() + 4), Mat.GROUND)
         }
-        for (f in fts) {
+        // footing geometry: founded at depthBelow under the support node (IS 1904 practice), long side along the column depth D,
+        // 100 mm PCC bed, pedestal (column section) from the footing top up to the support node
+        class FG(val f: FoundationDesign.Result, val l: Double, val b: Double, val nL: Int, val nB: Int, val ang: Double, val bot: Double, val top: Double)
+        val fg = fts.map { f ->
             val n = model.node(f.node)
-            val top = n.z; val bot = top - f.depth / 1000
+            val df = (model.footings[f.node]?.depthBelow ?: 1.5).coerceAtLeast(f.depth / 1000)
+            val bot = n.z - df; val top = min(n.z, bot + f.depth / 1000)
+            val swap = f.type != FootingType.COMBINED && colAlongY(model, f.node)
+            if (swap) FG(f, f.b, f.l, f.nB, f.nL, 0.0, bot, top) else FG(f, f.l, f.b, f.nL, f.nB, f.angle, bot, top)
+        }
+        val fgAt = fg.associateBy { it.f.node }
+        for (g in fg) {
+            val f = g.f; val n = model.node(f.node)
+            val bot = g.bot; val top = g.top
+            val (cxe, cye) = colXY(model, f.node)
+            sb.solid(Solids.box(f.cx, f.cy, bot - 0.1, bot, g.l + 0.3, g.b + 0.3, g.ang), Mat.SOIL)                 // PCC 1:4:8 bed
             when (f.type) {
                 FootingType.SLOPED -> {
-                    sb.solid(Solids.box(f.cx, f.cy, bot, bot + f.edge / 1000, f.l, f.b), Mat.CONCRETE)
-                    sb.solid(Solids.frustum(f.cx, f.cy, bot + f.edge / 1000, top, f.l, f.b, colSize(model, f.node).first + 0.15, colSize(model, f.node).second + 0.15), Mat.CONCRETE)
+                    sb.solid(Solids.box(f.cx, f.cy, bot, bot + f.edge / 1000, g.l, g.b), Mat.CONCRETE)
+                    sb.solid(Solids.frustum(f.cx, f.cy, bot + f.edge / 1000, top, g.l, g.b, cxe + 0.15, cye + 0.15), Mat.CONCRETE)
                 }
                 FootingType.STEPPED -> {
-                    sb.solid(Solids.box(f.cx, f.cy, bot, bot + f.edge / 1000, f.l, f.b), Mat.CONCRETE)
-                    val (lc, bc) = colSize(model, f.node)
-                    sb.solid(Solids.box(f.cx, f.cy, bot + f.edge / 1000, top, (f.l + lc + 0.15) / 2, (f.b + bc + 0.15) / 2), Mat.CONCRETE)
+                    sb.solid(Solids.box(f.cx, f.cy, bot, bot + f.edge / 1000, g.l, g.b), Mat.CONCRETE)
+                    sb.solid(Solids.box(f.cx, f.cy, bot + f.edge / 1000, top, (g.l + cxe + 0.15) / 2, (g.b + cye + 0.15) / 2), Mat.CONCRETE)
                 }
-                else -> sb.solid(Solids.box(f.cx, f.cy, bot, top, f.l, f.b, f.angle), Mat.CONCRETE)
+                else -> sb.solid(Solids.box(f.cx, f.cy, bot, top, g.l, g.b, g.ang), Mat.CONCRETE)
             }
-            sb.label(V(f.cx + f.l / 2, f.cy, bot), "F${f.node} ${f.type.label.lowercase()} ${f2(f.l)}×${f2(f.b)}×${f0(f.depth)}", strong = detail)
+            // pedestal: column section from the footing top to the support node (below ground)
+            val partners = listOfNotNull(f.node, f.partner)
+            for (pn in partners) if (top < model.node(pn).z - 0.02) {
+                val c = model.members.firstOrNull { (it.i == pn || it.j == pn) && vertical(it) }
+                val p0 = model.node(pn)
+                if (c != null) {
+                    val ax = FrameSolver.axes(model, c)
+                    val ey = V(ax.y.x, ax.y.y, ax.y.z); val ez = V(ax.z.x, ax.z.y, ax.z.z)
+                    val ring = if (c.section.shape == "CIRCLE") Solids.circleRing(c.section.h) else Solids.rectRing(c.section.b, c.section.h)
+                    sb.solid(Solids.sweep(V(p0.x, p0.y, top), V(p0.x, p0.y, p0.z), ey, ez, ring), Mat.CONCRETE)
+                }
+            }
+            sb.label(V(f.cx + g.l / 2, f.cy, bot), "F${f.node} ${f.type.label.lowercase()} ${f2(f.l)}×${f2(f.b)}×${f0(f.depth)} at −${f2(n.z - bot)} m", strong = detail)
         }
         // ---- 1 columns, 2 beams
         sb.stage("Columns")
@@ -92,6 +116,77 @@ object ModelScenes {
                 sb.solid(Solids.box((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.z - sl.t + 0.0, b.z, b.x1 - b.x0, b.y1 - b.y0), Mat.CONCRETE)
                 sb.label(V((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.z + 0.05), "S${sl.id} D${(sl.t * 1000).toInt()}")
             }
+        }
+        // ---- sunshades (chajja) on lintels: tapered cantilever slab from the outer face, top bars anchored into the lintel
+        val ssm = members.filter { it.id in model.sunshades }
+        if (ssm.isNotEmpty()) {
+            sb.stage("Lintels and sunshades")
+            val cxm = model.nodes.map { it.x }.average(); val cym = model.nodes.map { it.y }.average()
+            for (m in ssm) {
+                val proj = model.sunshades.getValue(m.id)
+                val r = com.structura.core.rcc.Sunshade.design(proj * 1000, m.section.b * 1000, RccModelDesign.fck(m.material) ?: 25.0)
+                val a0 = v(model.node(m.i).pos); val b0 = v(model.node(m.j).pos)
+                val along = (b0 - a0).let { d -> V(d.x, d.y, 0.0) * (1.0 / max(1e-9, kotlin.math.hypot(d.x, d.y))) }
+                var out = V(-along.y, along.x, 0.0)
+                val mid = (a0 + b0) * 0.5
+                if ((mid.x - cxm) * out.x + (mid.y - cym) * out.y < 0) out = out * -1.0
+                val up = V(0.0, 0.0, 1.0)
+                val zTop = m.section.h / 2
+                val face = out * (m.section.b / 2)
+                val ring = listOf(0.0 to zTop, proj to zTop, proj to zTop - r.tTip / 1000, 0.0 to zTop - r.tRoot / 1000)
+                sb.solid(Solids.sweep(a0 + face, b0 + face, out, up, ring), Mat.CONCRETE)
+                // bars: top main bars across the projection, bent down into the lintel (anchorage Ld), distribution below them
+                val len = (b0 - a0).let { d -> kotlin.math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z) }
+                val nBars = min(if (detail) 60 else 12, max(2, (len / (r.spacing / 1000)).toInt() + 1))
+                val zb = zTop - 0.02 - r.dia / 2000
+                for (k in 0 until nBars) {
+                    val s0 = 0.05 + (len - 0.1) * k / max(1, nBars - 1)
+                    val p = a0 + along * s0 + up * zb
+                    val inner = p + face - out * (m.section.b - 0.04)
+                    val tip = p + face + out * (proj - 0.025)
+                    sb.bar(listOf(inner - up * min(0.3, m.section.h - 0.06), inner, tip, tip - up * 0.04), r.dia)
+                }
+                for (k in 1..3) {
+                    val u = proj * k / 4
+                    sb.bar(listOf(a0 + face + out * u + up * (zb - r.dia / 1000) + along * 0.03, b0 + face + out * u + up * (zb - r.dia / 1000) - along * 0.03), r.distDia, main = false)
+                }
+                sb.label(mid + face + out * proj + up * (zTop + 0.1), "SS ${f0(proj * 1000)} on M${m.id}")
+            }
+        }
+        // ---- self-supporting arch roof on RCC gutters over the eave beams (godown)
+        val arch = model.arch
+        if (!detail && arch != null) {
+            sb.stage("Arch roof and gutters")
+            val l = arch.span; val h = arch.rise
+            val r = (l * l / 4 + h * h) / (2 * h)
+            val zs = arch.z + 0.1 + arch.gutterD
+            val n = 28
+            fun pt(t: Double, sAlong: Double): V {
+                val c = l * t; val zz = zs + kotlin.math.sqrt(max(0.0, r * r - (c - l / 2) * (c - l / 2))) - (r - h)
+                return if (arch.spanAlongX) V(arch.x0 + c, arch.y0 + sAlong, zz) else V(arch.x0 + sAlong, arch.y0 + c, zz)
+            }
+            val faces = ArrayList<List<V>>()
+            for (k in 0 until n) faces += listOf(pt(k.toDouble() / n, 0.0), pt((k + 1.0) / n, 0.0), pt((k + 1.0) / n, arch.length), pt(k.toDouble() / n, arch.length))
+            sb.solid(faces, Mat.SHEET)
+            for (k in 0..n step 2) sb.member(pt(k.toDouble() / n, 0.0), pt(k.toDouble() / n, arch.length), 8.0)          // corrugation / seam lines
+            // gutters: U-channel (base 100, upstands 100 × gutterD) centred on each eave line
+            for (c in listOf(0.0, l)) {
+                val w = arch.gutterW + 0.2
+                val a0 = if (arch.spanAlongX) V(arch.x0 + c, arch.y0, arch.z) else V(arch.x0, arch.y0 + c, arch.z)
+                val b0 = if (arch.spanAlongX) V(arch.x0 + c, arch.y1, arch.z) else V(arch.x1, arch.y0 + c, arch.z)
+                val across = if (arch.spanAlongX) V(1.0, 0.0, 0.0) else V(0.0, 1.0, 0.0)
+                // convex pieces: base slab and two upstands
+                for (q in listOf(listOf(-w / 2 to 0.0, w / 2 to 0.0, w / 2 to 0.1, -w / 2 to 0.1),
+                        listOf(-w / 2 to 0.1, -w / 2 + 0.1 to 0.1, -w / 2 + 0.1 to 0.1 + arch.gutterD, -w / 2 to 0.1 + arch.gutterD),
+                        listOf(w / 2 - 0.1 to 0.1, w / 2 to 0.1, w / 2 to 0.1 + arch.gutterD, w / 2 - 0.1 to 0.1 + arch.gutterD)))
+                    sb.solid(Solids.sweep(a0, b0, across, V(0.0, 0.0, 1.0), q), Mat.CONCRETE)
+            }
+            if (arch.tied) for (k in 0..(arch.length / 3.0).toInt()) {
+                val sAl = min(arch.length, k * 3.0)
+                sb.member(pt(0.0, sAl), pt(1.0, sAl), 20.0)                                                            // tie rods
+            }
+            val mid = pt(0.5, arch.length / 2)
+            sb.label(mid + V(0.0, 0.0, 0.3), "Arch roof ${f2(l)} m span, rise ${f2(h)} m${if (arch.tied) ", tied" else ""}; gutters ${f0(arch.gutterW * 1000)}×${f0(arch.gutterD * 1000)}", strong = true)
         }
         if (!detail && model.panels.isNotEmpty()) {
             sb.stage("Slabs")
@@ -146,10 +241,10 @@ object ModelScenes {
                     pos.toList()
                 }
                 // bottom of the bars: lap start in the middle half (cranked inside the bars below), or starters on the footing mat
-                val ft = ftAt[nLo]
+                val ft = ftAt[nLo]; val ftg = fgAt[nLo]
                 val zStart = when {
                     below != null -> zc0 + hc / 4
-                    ft != null -> zLo - ft.depth / 1000 + 0.05 + 2 * ft.dia / 1000
+                    ft != null && ftg != null -> ftg.bot + 0.05 + 2 * ft.dia / 1000
                     else -> zLo
                 }
                 // top of the bars: into the column above to its lap end, or 90° bend into the roof beam
@@ -174,7 +269,10 @@ object ModelScenes {
                 // hoops: confining zones lo at both ends, general pitch between, continued through the joint above
                 val tieZ = plan.ties.map { zc0 + it / 1000 }.toMutableList()
                 if (hbHi > 0) { var z = zc1 + plan.sc / 1000; while (z < zHi + hbHi / 2 - 0.03) { tieZ += z; z += plan.sc / 1000 } }
-                if (below == null && ft != null) { tieZ += zLo - ft.depth / 1000 + ft.depth / 2000; tieZ += zLo - 0.05 }   // 2 locating ties in the footing
+                if (below == null && ft != null && ftg != null) {                    // 2 locating ties in the footing, pedestal ties to the plinth
+                    tieZ += ftg.bot + ft.depth / 2000; tieZ += ftg.top - 0.05
+                    var z = ftg.top + 0.05; while (z < zc0 - 0.02) { tieZ += z; z += max(0.075, plan.sc / 1000) }
+                }
                 for (z in thin(tieZ.sorted(), maxLinks)) {
                     if (d.circular) {
                         val ring = Solids.circleRing(hh - 2 * c + 0.01, 12)
@@ -253,20 +351,20 @@ object ModelScenes {
                 sb.label(b - ez * (hh / 2 + 0.2), "${jB.end.name.lowercase()} joint")
             }
         }
-        for (f in fts) {
-            val n = model.node(f.node)
-            val z = n.z - f.depth / 1000 + 0.06
-            val ang = Math.toRadians(f.angle)
+        for (g in fg) {
+            val f = g.f; val n = model.node(f.node)
+            val z = g.bot + 0.06
+            val ang = Math.toRadians(g.ang)
             val ex = V(Math.cos(ang), Math.sin(ang), 0.0); val ey = V(-Math.sin(ang), Math.cos(ang), 0.0)
             val cc = V(f.cx, f.cy, z)
-            val nL = min(f.nL, if (detail) 40 else 14); val nB = min(f.nB, if (detail) 40 else 14)
+            val nL = min(g.nL, if (detail) 40 else 14); val nB = min(g.nB, if (detail) 40 else 14)
             // SP 34: mesh legs turned up at the edges to the top cover (edge depth for sloped / stepped)
             val up = V(0.0, 0.0, max(0.1, (if (f.type == FootingType.SLOPED || f.type == FootingType.STEPPED) f.edge else f.depth) / 1000 - 0.12))
-            for (k in 0 until nL) { val u = -f.b / 2 + 0.06 + (f.b - 0.12) * k / max(1, nL - 1); val p0 = cc + ey * u - ex * (f.l / 2 - 0.06); val p1 = cc + ey * u + ex * (f.l / 2 - 0.06); sb.bar(listOf(p0 + up, p0, p1, p1 + up), f.dia) }
-            for (k in 0 until nB) { val u = -f.l / 2 + 0.06 + (f.l - 0.12) * k / max(1, nB - 1); val lift = V(0.0, 0.0, f.dia / 1000); val p0 = cc + ex * u - ey * (f.b / 2 - 0.06) + lift; val p1 = cc + ex * u + ey * (f.b / 2 - 0.06) + lift; sb.bar(listOf(p0 + up, p0, p1, p1 + up), f.dia, main = false) }
+            for (k in 0 until nL) { val u = -g.b / 2 + 0.06 + (g.b - 0.12) * k / max(1, nL - 1); val p0 = cc + ey * u - ex * (g.l / 2 - 0.06); val p1 = cc + ey * u + ex * (g.l / 2 - 0.06); sb.bar(listOf(p0 + up, p0, p1, p1 + up), f.dia) }
+            for (k in 0 until nB) { val u = -g.l / 2 + 0.06 + (g.l - 0.12) * k / max(1, nB - 1); val lift = V(0.0, 0.0, f.dia / 1000); val p0 = cc + ex * u - ey * (g.b / 2 - 0.06) + lift; val p1 = cc + ex * u + ey * (g.b / 2 - 0.06) + lift; sb.bar(listOf(p0 + up, p0, p1, p1 + up), f.dia, main = false) }
             if (f.type == FootingType.COMBINED) {
-                val zt = n.z - 0.06
-                for (k in 0 until min(10, nL)) { val u = -f.b / 2 + 0.06 + (f.b - 0.12) * k / max(1, min(10, nL) - 1); sb.bar(listOf(V(f.cx, f.cy, zt) + ey * u - ex * (f.l / 2 - 0.06), V(f.cx, f.cy, zt) + ey * u + ex * (f.l / 2 - 0.06)), f.dia) }
+                val zt = g.top - 0.06
+                for (k in 0 until min(10, nL)) { val u = -g.b / 2 + 0.06 + (g.b - 0.12) * k / max(1, min(10, nL) - 1); sb.bar(listOf(V(f.cx, f.cy, zt) + ey * u - ex * (g.l / 2 - 0.06), V(f.cx, f.cy, zt) + ey * u + ex * (g.l / 2 - 0.06)), f.dia) }
             }
         }
         // ---- slab reinforcement per SP 34 Section 9 / IS 456 Annex D: bottom bars both ways into the beams (to the beam
@@ -457,6 +555,22 @@ object ModelScenes {
             o.id != m.id && (o.i == node || o.j == node) && isVertical(model, o) &&
                 model.node(if (o.i == node) o.j else o.i).z.let { if (up) it > model.node(node).z else it < model.node(node).z }
         }
+
+    /** Plan extents (along x, along y) of the column at a node, m. */
+    private fun colXY(model: FrameModel, n: Int): Pair<Double, Double> {
+        val c = model.members.firstOrNull { (it.i == n || it.j == n) && isVertical(model, it) } ?: return 0.3 to 0.3
+        if (c.section.shape == "CIRCLE") return c.section.h to c.section.h
+        val ax = FrameSolver.axes(model, c)
+        return (abs(ax.y.x) * c.section.b + abs(ax.z.x) * c.section.h) to (abs(ax.y.y) * c.section.b + abs(ax.z.y) * c.section.h)
+    }
+
+    /** True when the column depth D (footing L) lies along global y. */
+    private fun colAlongY(model: FrameModel, n: Int): Boolean {
+        val c = model.members.firstOrNull { (it.i == n || it.j == n) && isVertical(model, it) } ?: return false
+        if (c.section.shape == "CIRCLE") return false
+        val ax = FrameSolver.axes(model, c)
+        return abs(ax.z.y) > abs(ax.z.x)
+    }
 
     private fun colSize(model: FrameModel, n: Int): Pair<Double, Double> {
         val c = model.members.firstOrNull { (it.i == n || it.j == n) } ?: return 0.3 to 0.3

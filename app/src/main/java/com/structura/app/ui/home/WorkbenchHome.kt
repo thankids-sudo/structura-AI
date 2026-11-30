@@ -182,6 +182,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var mode by remember { mutableStateOf(Mode.MODEL) }
     var sheet by remember { mutableStateOf<Phase?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var godownDlg by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf(true) }
@@ -452,6 +453,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     DropdownMenuItem({ Text("Import LaserPlan survey / STAAD .std / DXF / .json") }, { menu = false; importer.launch("*/*") })
                     if (model.cad.isNotEmpty()) DropdownMenuItem({ Text("Clear the CAD layer (${model.cad.size} entities)") }, { menu = false; commit(model.copy(cad = emptyList()), "CAD layer cleared") })
                     DropdownMenuItem({ Text("Import DXF / PDF / photo plan → structure") }, { menu = false; onOpen(Routes.PLAN) })
+                    DropdownMenuItem({ Text("New godown — arch roof on RCC columns with gutters…") }, { menu = false; godownDlg = true })
+                    if (model.arch == null) DropdownMenuItem({ Text("Add self-supporting arch roof over this model (top beams = gutters)") }, { menu = false
+                        com.structura.core.fem.Godown.archOver(model)?.let { a -> commit(model.copy(arch = a), "Arch roof ${fmt2(a.span)} m span, rise ${fmt2(a.rise)} m on the top beams — loads go to the gutter beams") } ?: run { status = "Need a top level with beams in both directions" } })
+                    else DropdownMenuItem({ Text("Remove the arch roof") }, { menu = false; commit(model.copy(arch = null), "Arch roof removed") })
                     DropdownMenuItem({ Text("Validation list") }, { menu = false; if (validation == null) { mode = Mode.DESIGN }; showValidation = true })
                     DropdownMenuItem({ Text("3D Studio (panels, floor loads, modal, buckling)") }, { menu = false; onOpen(Routes.STUDIO) })
                     DropdownMenuItem({ Text("Frame wizard / templates") }, { menu = false; onOpen(Routes.FEM) })
@@ -511,12 +516,23 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 .background(Paper.copy(alpha = 0.85f)).padding(horizontal = 4.dp, vertical = 2.dp))
             // view buttons
             Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Square("3D") { camera.iso() }; Square("XY") { camera.top(); if (mode == Mode.EDIT) plane = Plane.XY }
-                Square("XZ") { camera.front(); if (mode == Mode.EDIT) plane = Plane.XZ }; Square("YZ") { camera.right(); if (mode == Mode.EDIT) plane = Plane.YZ }
+                SquareDrop("View", listOf("3D isometric" to false, "Plan XY (top)" to false, "Elevation XZ (front)" to false, "Elevation YZ (side)" to false, "Fit all" to false)) { k ->
+                    when (k) {
+                        0 -> camera.iso(); 1 -> { camera.top(); if (mode == Mode.EDIT) plane = Plane.XY }
+                        2 -> { camera.front(); if (mode == Mode.EDIT) plane = Plane.XZ }; 3 -> { camera.right(); if (mode == Mode.EDIT) plane = Plane.YZ }
+                        else -> camera.fit()
+                    }
+                }
                 Square("⤢") { camera.fit() }
-                Square(when (annLevel) { 0 -> "Aa"; 1 -> "N/M"; else -> "Sec" }) { annLevel = (annLevel + 1) % 3 }
-                Square(if (dims) "↔✓" else "↔") { dims = !dims }
-                if (model.cad.isNotEmpty()) Square(if (showCad) "CAD✓" else "CAD") { showCad = !showCad }
+                SquareDrop("Show", listOfNotNull("Node / member numbers" to (annLevel >= 1), "Section names" to (annLevel >= 2), "Dimension lines" to dims,
+                    "CAD layer" to showCad)) { k ->
+                    when (k) {
+                        0 -> annLevel = if (annLevel >= 1) 0 else 1
+                        1 -> annLevel = if (annLevel >= 2) 1 else 2
+                        2 -> dims = !dims
+                        else -> showCad = !showCad
+                    }
+                }
                 Square(if (solid) "Solid✓" else "Solid") { solid = !solid; if (solid && rcc == null && results != null) runDesign() }
             }
             // phase rail (model mode)
@@ -545,36 +561,42 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         if (tool == DrawTool.SELECT) {
                             Strip {
                                 Text("${sel.members.size}M ${sel.nodes.size}N", color = InkB, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                                Pill("All", false) { sel = ModelOps.all(model) }
-                                Pill("None", false) { sel = ModelOps.Sel() }
-                                Pill("Invert", false) { sel = ModelOps.invert(model, sel) }
-                                Pill("Columns", false) { sel = sel.copy(members = sel.members + ModelOps.columns(model)) }
-                                Pill("Beams", false) { sel = sel.copy(members = sel.members + ModelOps.beams(model)) }
-                                Pill("Braces", false) { sel = sel.copy(members = sel.members + ModelOps.braces(model)) }
-                                Pill("Supports", false) { sel = sel.copy(nodes = sel.nodes + model.supports.map { it.node }) }
-                                Pill("Level", false) {
-                                    val z = (sel.nodes.firstOrNull() ?: sel.members.firstOrNull()?.let { id -> model.members.first { it.id == id }.i })?.let { model.node(it).z }
-                                    if (z == null) status = "Select a node or beam first" else { val l = ModelOps.atLevel(model, z); sel = ModelOps.Sel(sel.nodes + l.nodes, sel.members + l.members) }
+                                Drop("Select", listOf("All", "None", "Invert", "+ Columns", "+ Beams", "+ Braces", "+ Supports", "+ Same level", "+ Similar members")) { k ->
+                                    when (k) {
+                                        0 -> sel = ModelOps.all(model); 1 -> sel = ModelOps.Sel(); 2 -> sel = ModelOps.invert(model, sel)
+                                        3 -> sel = sel.copy(members = sel.members + ModelOps.columns(model)); 4 -> sel = sel.copy(members = sel.members + ModelOps.beams(model))
+                                        5 -> sel = sel.copy(members = sel.members + ModelOps.braces(model)); 6 -> sel = sel.copy(nodes = sel.nodes + model.supports.map { it.node })
+                                        7 -> {
+                                            val z = (sel.nodes.firstOrNull() ?: sel.members.firstOrNull()?.let { id -> model.members.first { it.id == id }.i })?.let { model.node(it).z }
+                                            if (z == null) status = "Select a node or beam first" else { val l = ModelOps.atLevel(model, z); sel = ModelOps.Sel(sel.nodes + l.nodes, sel.members + l.members) }
+                                        }
+                                        else -> sel.members.firstOrNull()?.let { sel = sel.copy(members = sel.members + ModelOps.similar(model, it)) } ?: run { status = "Select a member first" }
+                                    }
                                 }
-                                Pill("Similar", false) { sel.members.firstOrNull()?.let { sel = sel.copy(members = sel.members + ModelOps.similar(model, it)) } ?: run { status = "Select a member first" } }
                             }
                             if (!sel.isEmpty) Strip {
-                                EditOp.entries.forEach { o -> Pill(o.label, false) {
-                                    when (o) {
+                                Drop("Apply to selection", EditOp.entries.map { it.label }) { k ->
+                                    when (val o = EditOp.entries[k]) {
                                         EditOp.DELETE -> { commit(ModelOps.delete(model, sel), "${sel.count} item(s) deleted"); sel = ModelOps.Sel() }
                                         EditOp.DESIGN -> { mode = Mode.DESIGN; if (rcc == null) runDesign() }
                                         EditOp.SLAB -> slabDialog = sel to null
                                         else -> { opSel = sel; op = o }
                                     }
-                                } }
+                                }
+                                Drop("Sunshade on lintels", listOf("None", "450 mm", "600 mm", "750 mm", "900 mm", "1200 mm")) { k ->
+                                    val pj = listOf(0.0, 0.45, 0.6, 0.75, 0.9, 1.2)[k]
+                                    commit(ModelOps.setSunshade(model, sel.members.intersect(ModelOps.beams(model).toSet()), pj),
+                                        if (pj == 0.0) "Sunshades removed" else "Lintel + sunshade ${fmt0(pj * 1000)} mm on ${sel.members.size} beam(s)")
+                                }
                             }
                         }
                         Strip {
                             Pill("↶", false) { undo.lastOrNull()?.let { prev -> redo = redo + model; undo = undo.dropLast(1); setModel(prev, "Undo") } }
                             Pill("↷", false) { redo.lastOrNull()?.let { nxt -> undo = undo + model; redo = redo.dropLast(1); setModel(nxt, "Redo") } }
-                            Plane.entries.forEach { pl -> Pill("Plane ${pl.name}", plane == pl) {
-                                plane = pl; when (pl) { Plane.XY -> camera.top(); Plane.XZ -> camera.front(); Plane.YZ -> camera.right() } } }
-                            listOf(0.5, 1.0, 1.5, 3.0).forEach { sn -> Pill("$sn m", snap == sn) { snap = sn } }
+                            Drop("Plane", Plane.entries.map { it.name }, Plane.entries.indexOf(plane)) { k ->
+                                val pl = Plane.entries[k]; plane = pl; when (pl) { Plane.XY -> camera.top(); Plane.XZ -> camera.front(); Plane.YZ -> camera.right() } }
+                            val snaps = listOf(0.25, 0.5, 1.0, 1.5, 3.0)
+                            Drop("Snap", snaps.map { "$it m" }, snaps.indexOf(snap).takeIf { it >= 0 }) { snap = snaps[it] }
                             Pill("UCS @ node", false) {
                                 val n = sel.nodes.firstOrNull() ?: pending ?: inspN
                                 if (n == null) status = "Select a node first (Select tool)" else { ucs = model.node(n).pos; status = "UCS origin at N$n — the work plane passes through it" }
@@ -584,10 +606,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     }
                     Mode.LOADS -> {
                         Strip {
-                            Pill("UDL on members", onMembers && !wallMode) { onMembers = true; wallMode = false }
-                            Pill("Load at nodes", !onMembers && !wallMode) { onMembers = false; wallMode = false }
-                            Pill("🧱 Wall on beams", wallMode) { wallMode = true }
-                            listOf(LoadCase.DL, LoadCase.LL, LoadCase.WL).forEach { c -> Pill(c, loadCase == c) { loadCase = c } }
+                            Drop("Tap to add", listOf("UDL on members", "Load at nodes", "Wall on beams"), if (wallMode) 2 else if (onMembers) 0 else 1) { k ->
+                                onMembers = k != 1; wallMode = k == 2 }
+                            val cases = listOf(LoadCase.DL, LoadCase.LL, LoadCase.WL)
+                            Drop("Case", listOf("DL dead", "LL live", "WL wind"), cases.indexOf(loadCase).takeIf { it >= 0 }) { loadCase = cases[it] }
                             NumberBox(loadVal) { loadVal = it }
                             Text(if (onMembers) (if (Units.imperial) "kip/ft" else "kN/m") else (if (Units.imperial) "kip" else "kN"), color = Grey, fontSize = 11.sp)
                         }
@@ -606,12 +628,15 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         }
                     }
                     Mode.ANALYSE -> {
-                        Strip { listOf(ResultView.DEFORMED, ResultView.N, ResultView.VZ, ResultView.MY, ResultView.MZ).forEach { v -> Pill(v.label, view == v) { view = v } } }
-                        results?.let { rs -> if (rs.isNotEmpty()) Strip {
-                            Pill("◂", false) { combo = (combo - 1 + rs.size) % rs.size }
-                            Text("${combo + 1}/${rs.size}  ${rs[combo].first.name}", color = InkB, fontSize = 12.sp, maxLines = 1)
-                            Pill("▸", false) { combo = (combo + 1) % rs.size }
-                        } }
+                        val views = listOf(ResultView.DEFORMED, ResultView.N, ResultView.VZ, ResultView.MY, ResultView.MZ)
+                        Strip {
+                            Drop("Result", views.map { it.label }, views.indexOf(view).takeIf { it >= 0 }) { view = views[it] }
+                            results?.let { rs -> if (rs.isNotEmpty()) {
+                                Drop("Combination", rs.map { it.first.name }, combo.coerceIn(0, rs.size - 1)) { combo = it }
+                                Pill("◂", false) { combo = (combo - 1 + rs.size) % rs.size }
+                                Pill("▸", false) { combo = (combo + 1) % rs.size }
+                            } }
+                        }
                     }
                     Mode.DESIGN -> Strip {
                         Pill(if (busy) "Designing…" else "↻ Re-design", false) { if (!busy) { rcc = null; runDesign() } }
@@ -704,9 +729,22 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     when (inspTab) {
                         0 -> {
                             Strip(pad = false) {
-                                Text("Role", color = Grey, fontSize = 12.sp)
-                                com.structura.core.fem.MemberRole.entries.forEach { r -> Pill(r.label, (model.roles[im.id] ?: com.structura.core.fem.MemberRole.AUTO) == r) {
-                                    commit(ModelOps.setRole(model, setOf(im.id), r), "M${im.id}: ${r.label}") } }
+                                val roles = com.structura.core.fem.MemberRole.entries
+                                Drop("Role", roles.map { it.label }, roles.indexOf(model.roles[im.id] ?: com.structura.core.fem.MemberRole.AUTO)) { k ->
+                                    commit(ModelOps.setRole(model, setOf(im.id), roles[k]).let { if (roles[k] != com.structura.core.fem.MemberRole.LINTEL) it.copy(sunshades = it.sunshades - im.id) else it }, "M${im.id}: ${roles[k].label}") }
+                                if (im.id in ModelOps.beams(model)) {
+                                    val pjs = listOf(0.0, 0.45, 0.6, 0.75, 0.9, 1.2)
+                                    val cur = model.sunshades[im.id] ?: 0.0
+                                    Drop("Sunshade", listOf("None", "450 mm", "600 mm", "750 mm", "900 mm", "1200 mm"), pjs.indexOfFirst { kotlin.math.abs(it - cur) < 1e-6 }.takeIf { it >= 0 }) { k ->
+                                        commit(ModelOps.setSunshade(model, setOf(im.id), pjs[k]), if (k == 0) "M${im.id}: sunshade removed" else "M${im.id}: lintel + sunshade ${fmt0(pjs[k] * 1000)} mm") }
+                                }
+                            }
+                            model.sunshades[im.id]?.let { pj ->
+                                val ss = remember(pj, im.section) { com.structura.core.rcc.Sunshade.design(pj * 1000, im.section.b * 1000, RccModelDesign.fck(im.material) ?: 25.0) }
+                                Kv("Sunshade", ss.summary)
+                                Pill("Sunshade detail ›", true) {
+                                    inlineDwg = com.structura.core.drawing.SunshadeDetailer.detail(ss, im.section.b * 1000, im.section.h * 1000) to {
+                                        com.structura.core.rcc.MemberReports.sunshade(ss, im.section.b * 1000, im.section.h * 1000, "M${im.id}") }; dwgFit++ }
                             }
                             Kv("Nodes", "N${im.i} → N${im.j}")
                             Strip(pad = false) {
@@ -794,16 +832,19 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val now = ModelEditor.supportType(model, inode.id)
                     Strip(pad = false) {
-                        Text("Support", color = Grey, fontSize = 12.sp)
-                        ModelEditor.SupportType.entries.forEach { t -> Pill(t.name.lowercase().replace('_', ' '), now == t) { commit(ModelEditor.setSupport(model, inode.id, t), "N${inode.id}: ${t.name.lowercase()}") } }
+                        val st = ModelEditor.SupportType.entries
+                        Drop("Support", st.map { it.name.lowercase().replace('_', ' ') }, st.indexOf(now)) { k -> commit(ModelEditor.setSupport(model, inode.id, st[k]), "N${inode.id}: ${st[k].name.lowercase()}") }
                     }
                     if (model.supports.any { it.node == inode.id }) {
                         val spec = model.footings[inode.id] ?: com.structura.core.fem.FootingSpec()
                         Strip(pad = false) {
-                            Text("Footing", color = Grey, fontSize = 12.sp)
-                            com.structura.core.fem.FootingType.entries.filter { it != com.structura.core.fem.FootingType.COMBINED }.forEach { t ->
-                                Pill(t.label.removePrefix("Isolated "), spec.type == t) { commit(ModelOps.setFootings(model, setOf(inode.id), spec.copy(type = t)), "N${inode.id}: ${t.label}") } }
-                            Pill("SBC ${fmt0(spec.sbc)}", false) { opSel = ModelOps.Sel(nodes = setOf(inode.id)); op = EditOp.FOOTING }
+                            val ft = com.structura.core.fem.FootingType.entries.filter { it != com.structura.core.fem.FootingType.COMBINED }
+                            Drop("Footing", ft.map { it.label }, ft.indexOf(spec.type).takeIf { it >= 0 }) { k -> commit(ModelOps.setFootings(model, setOf(inode.id), spec.copy(type = ft[k])), "N${inode.id}: ${ft[k].label}") }
+                            val sbcs = listOf(100.0, 150.0, 200.0, 250.0, 300.0, 400.0)
+                            Drop("SBC", sbcs.map { "${fmt0(it)} kN/m²" }, sbcs.indexOf(spec.sbc).takeIf { it >= 0 }) { k -> commit(ModelOps.setFootings(model, setOf(inode.id), spec.copy(sbc = sbcs[k])), "N${inode.id}: SBC ${fmt0(sbcs[k])}") }
+                            val dfs = listOf(1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0)
+                            Drop("Founding depth", dfs.map { "$it m" }, dfs.indexOf(spec.depthBelow).takeIf { it >= 0 }) { k -> commit(ModelOps.setFootings(model, setOf(inode.id), spec.copy(depthBelow = dfs[k])), "N${inode.id}: founded ${dfs[k]} m below") }
+                            Pill("All supports…", false) { opSel = ModelOps.Sel(nodes = setOf(inode.id)); op = EditOp.FOOTING }
                         }
                         val fd = footings.firstOrNull { it.node == inode.id || it.partner == inode.id }
                         if (fd != null) {
@@ -845,6 +886,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    if (godownDlg) GodownDialog(onDismiss = { godownDlg = false }) { inp ->
+        runCatching { commit(com.structura.core.fem.Godown.build(inp), "Godown ${fmt1(inp.span)} × ${fmt1(inp.bays * inp.bay)} m: ${inp.bays + 1} frames, arch roof rise ${fmt2(inp.span / inp.riseRatio)} m on gutter beams") }
+            .onFailure { status = "Godown: ${it.message}" }
+        godownDlg = false; mode = Mode.MODEL; solid = true; camera.iso()
+    }
     slabDialog?.let { (sSel, editing) ->
         SlabDialog(model, sSel, editing, ucs.z, onDismiss = { slabDialog = null }) { m2, msg -> commit(m2, msg); slabDialog = null }
     }
@@ -979,6 +1025,43 @@ private fun SlabDialog(model: FrameModel, sel: ModelOps.Sel, editing: com.struct
             else if (bays.isEmpty()) onDismiss()
             else onApply(S.addSlabs(model, bays, tt, l, fi, fc), "${bays.size} slab(s) added, D ${fmt0(tt * 1000)} mm, LL ${fmt2(l)} kN/m²")
         }) { Text(if (editing != null) "Apply" else "Add slabs") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun GodownDialog(onDismiss: () -> Unit, onApply: (com.structura.core.fem.Godown.Input) -> Unit) {
+    val spans = listOf(9.0, 12.0, 15.0, 18.0, 21.0, 24.0); var span by remember { mutableStateOf(1) }
+    val bayN = listOf(3, 4, 5, 6, 8, 10, 12); var nb by remember { mutableStateOf(3) }
+    val bays = listOf(4.0, 4.5, 5.0, 6.0); var bay by remember { mutableStateOf(2) }
+    val eaves = listOf(4.5, 5.0, 6.0, 7.0, 8.0); var ev by remember { mutableStateOf(2) }
+    val rises = listOf(4.0, 5.0, 6.0, 8.0); var rr by remember { mutableStateOf(1) }
+    val cols = listOf(0.23 to 0.45, 0.3 to 0.45, 0.3 to 0.6, 0.4 to 0.6); var cs by remember { mutableStateOf(1) }
+    val sbcs = listOf(100.0, 150.0, 200.0, 250.0, 300.0); var sb by remember { mutableStateOf(2) }
+    var tied by remember { mutableStateOf(false) }
+    var walls by remember { mutableStateOf(true) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Godown — self-supporting arch roof") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Drop("Span", spans.map { "${fmt1(it)} m" }, span) { span = it }
+                Drop("Bays", bayN.map { "$it" }, nb) { nb = it }
+                Drop("Bay spacing", bays.map { "${fmt1(it)} m" }, bay) { bay = it }
+                Drop("Eaves height", eaves.map { "${fmt1(it)} m" }, ev) { ev = it }
+                Drop("Arch rise", rises.map { "span / ${it.toInt()}" }, rr) { rr = it }
+                Drop("Columns", cols.map { "${fmt0(it.first * 1000)} × ${fmt0(it.second * 1000)}" }, cs) { cs = it }
+                Drop("SBC", sbcs.map { "${fmt0(it)} kN/m²" }, sb) { sb = it }
+                Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(tied, { tied = it }); Text("  tie rods at the springing (no thrust on the gutters)", fontSize = 13.sp) }
+                Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(walls, { walls = it }); Text("  230 mm masonry walls on plinth beams", fontSize = 13.sp) }
+                Text("RCC columns on both long sides, 450 × 600 gutter beams at the eaves with a 300 × 250 gutter channel, gable tie beams, plinth beams, isolated footings 1.5 m deep. " +
+                    "The arch (IS 875-2 curved-roof live load, two-hinged thrust wL²/8h) rests on the gutters; check the sheet itself in Roof ▸ Arch roof.", color = Grey, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            onApply(com.structura.core.fem.Godown.Input(span = spans[span], bays = bayN[nb], bay = bays[bay], eaves = eaves[ev], riseRatio = rises[rr], tied = tied, walls = walls,
+                column = cols[cs], sbc = sbcs[sb]))
+        }) { Text("Build godown") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -1150,6 +1233,34 @@ private fun NumberBox(value: String, onChange: (String) -> Unit) {
         cursorBrush = androidx.compose.ui.graphics.SolidColor(InkB),
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
         modifier = Modifier.width(68.dp).border(BorderStroke(1.dp, InkB), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 7.dp))
+}
+
+/** Compact drop-down: shows "label: value ▾", lists the options with a tick on the selected one. */
+@Composable
+private fun Drop(label: String, options: List<String>, selected: Int? = null, onSelect: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.height(32.dp).clip(RoundedCornerShape(16.dp)).background(Paper).border(BorderStroke(1.dp, InkB), RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button) { open = true }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label + (selected?.let { k -> options.getOrNull(k)?.let { ": $it" } } ?: ""), color = InkB, fontSize = 12.sp, maxLines = 1)
+            Text("  ▾", color = InkB, fontSize = 11.sp)
+        }
+        DropdownMenu(open, { open = false }) {
+            options.forEachIndexed { k, o -> DropdownMenuItem({ Text((if (k == selected) "✓  " else "    ") + o, fontSize = 14.sp) }, { open = false; onSelect(k) }) }
+        }
+    }
+}
+
+/** Square view button that opens a menu of choices (with optional ticks). */
+@Composable
+private fun SquareDrop(text: String, options: List<Pair<String, Boolean>>, onSelect: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Square(text) { open = true }
+        DropdownMenu(open, { open = false }) {
+            options.forEachIndexed { k, (o, on) -> DropdownMenuItem({ Text((if (on) "✓  " else "    ") + o, fontSize = 14.sp) }, { open = false; onSelect(k) }) }
+        }
+    }
 }
 
 @Composable

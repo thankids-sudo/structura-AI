@@ -122,4 +122,15 @@ object MemberReports {
         rb.h("4. Detailing notes").steps(com.structura.core.steel.SteelDetailing.notes)
         return rb.build()
     }
+
+    fun sunshade(r: Sunshade.Result, lintelB: Double, lintelD: Double, lintel: String = ""): ReportDoc {
+        val dwg = com.structura.core.drawing.SunshadeDetailer.detail(r, lintelB, lintelD)
+        val rb = ReportDoc.Builder("Lintel with sunshade (chajja) — projection ${f0(r.projection)} mm", "IS 456:2000 · Cl. 23.2, 26, 40, 41 · SP 34")
+        rb.h("1. Data").kv("Lintel" to "${f0(lintelB)} × ${f0(lintelD)} mm $lintel", "Sunshade" to r.summary,
+            "Loads" to "finishes ${f1(Sunshade.FINISH)}, live ${f2(Sunshade.LIVE)} kN/m² (IS 875-2)")
+        rb.h("2. Calculation").steps(r.steps)
+        rb.h("3. Checks").checks(r.checks)
+        rb.h("4. Detail drawing"); DrawingFigure.all(dwg).forEach { rb.fig(it) }
+        return rb.build()
+    }
 }

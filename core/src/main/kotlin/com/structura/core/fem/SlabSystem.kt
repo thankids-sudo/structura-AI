@@ -106,9 +106,17 @@ object SlabSystem {
     }
 
     /** The model with the slab self-weight + finishes (DL) and live load (LL) added to the supporting beams. */
+    /** Model with the area loads applied: slabs (Cl. 24.5), sunshades on lintels, the arch roof and gutters on the eave beams. */
     fun withSlabLoads(m: FrameModel): FrameModel {
-        if (m.slabs.isEmpty()) return m
+        if (m.slabs.isEmpty() && m.sunshades.isEmpty() && m.arch == null) return m
         val add = ArrayList<MemberLoad>()
+        for ((id, proj) in m.sunshades) {
+            if (m.members.none { it.id == id }) continue
+            val r = com.structura.core.rcc.Sunshade.design(proj * 1000)
+            add += MemberLoad(id, LoadDir.GLOBAL_Z, -r.udlDL, LoadCase.DL)
+            add += MemberLoad(id, LoadDir.GLOBAL_Z, -r.udlLL, LoadCase.LL)
+        }
+        add += ArchRoofLoads.loads(m)
         for (s in m.slabs) {
             val b = bayOf(m, s) ?: continue
             val p = b.corners.map { m.node(it).pos }

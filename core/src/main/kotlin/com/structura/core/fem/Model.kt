@@ -418,6 +418,10 @@ data class FrameModel(
     val cad: List<CadEnt> = emptyList(),
     /** RCC floor slabs on beam bays (corner nodes anti-clockwise); their load goes to the beams by the 45° rule. */
     val slabs: List<SlabSpec> = emptyList(),
+    /** Sunshade (chajja) projection in metres per lintel member id, cast monolithic with the lintel (core/rcc/Sunshade). */
+    val sunshades: Map<Int, Double> = emptyMap(),
+    /** Self-supporting arch roof resting on the gutter beams at the eaves (godown / shed), see [ArchSpec]. */
+    val arch: ArchSpec? = null,
 ) {
     /** Load cases present in this model (DL is always present when self-weight is on). */
     val loadCases: Set<String>
@@ -474,4 +478,17 @@ data class CadEnt(
 
 
 /** A floor slab on a rectangular beam bay: thickness [t] (m), live load and finishes (kN/m²), concrete grade. */
+/**
+ * Self-supporting corrugated arch roof spanning between two eave (gutter) beam lines: plan [x0]..[x1] × [y0]..[y1] at springing
+ * level [z]; the arch spans across X when [spanAlongX], else across Y; [rise] m; [tied] = tie rods take the thrust; RCC gutter
+ * channel [gutterW] × [gutterD] m formed on each eave beam.
+ */
+data class ArchSpec(
+    val x0: Double, val x1: Double, val y0: Double, val y1: Double, val z: Double, val rise: Double, val spanAlongX: Boolean,
+    val tied: Boolean = false, val gutterW: Double = 0.3, val gutterD: Double = 0.25, val profileDepth: Double = 60.0, val sheetT: Double = 1.0,
+) {
+    val span get() = if (spanAlongX) x1 - x0 else y1 - y0
+    val length get() = if (spanAlongX) y1 - y0 else x1 - x0
+}
+
 data class SlabSpec(val id: Int, val nodes: List<Int>, val t: Double = 0.125, val live: Double = 2.0, val finishes: Double = 1.0, val fck: Double = 25.0)
