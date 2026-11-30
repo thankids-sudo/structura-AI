@@ -211,6 +211,53 @@ object ModelOps {
         return merged to Sel(nodes.map { it.id }.filter { it in aliveN }.toSet(), members.map { it.id }.filter { it in alive }.toSet())
     }
 
+    // ---- dimension editing (parametric grid)
+
+    private fun coord(p: Vec3, axis: Char) = when (axis.uppercaseChar()) { 'X' -> p.x; 'Y' -> p.y; else -> p.z }
+    private fun along(axis: Char, d: Double) = when (axis.uppercaseChar()) { 'X' -> Vec3(d, 0.0, 0.0); 'Y' -> Vec3(0.0, d, 0.0); else -> Vec3(0.0, 0.0, d) }
+
+    /** Moves every node whose [axis] coordinate is ≥ [at] (beyond = true) or ≤ [at] (beyond = false) by [delta]. */
+    fun stretch(m: FrameModel, axis: Char, at: Double, delta: Double, beyond: Boolean = true, tol: Double = 0.005): FrameModel {
+        if (kotlin.math.abs(delta) < 1e-9) return m
+        val d = along(axis, delta)
+        return merge(m.copy(nodes = m.nodes.map { n ->
+            val c = coord(n.pos, axis)
+            if ((beyond && c >= at - tol) || (!beyond && c <= at + tol)) Node(n.id, n.x + d.x, n.y + d.y, n.z + d.z) else n
+        }))
+    }
+
+    /**
+     * Sets the grid dimension between the lines [from] and [to] (along [axis]) to [newLen]: the lines beyond [to] move
+     * (or, with [beyond] = false, the lines before [from] move the other way). Members crossing the bay stretch with it.
+     */
+    fun setSpan(m: FrameModel, axis: Char, from: Double, to: Double, newLen: Double, beyond: Boolean = true): FrameModel {
+        require(newLen > 0.01) { "Length must be more than 10 mm" }
+        val delta = newLen - (to - from)
+        return if (beyond) stretch(m, axis, to, delta, true) else stretch(m, axis, from, -delta, false)
+    }
+
+    enum class LengthMode(val label: String) { STRETCH("Stretch the bay — shift everything beyond the end"), MOVE_J("Move end node j only"), MOVE_I("Move start node i only") }
+
+    /** Changes a member's length: stretch the grid along its axis (axis-aligned members), or move one end node along the member. */
+    fun setMemberLength(m: FrameModel, id: Int, newLen: Double, mode: LengthMode = LengthMode.STRETCH): FrameModel {
+        require(newLen > 0.01) { "Length must be more than 10 mm" }
+        val mem = m.members.first { it.id == id }
+        val a = m.node(mem.i).pos; val b = m.node(mem.j).pos
+        val d = b - a; val len = d.length
+        val dom = listOf('X' to kotlin.math.abs(d.x), 'Y' to kotlin.math.abs(d.y), 'Z' to kotlin.math.abs(d.z)).maxBy { it.second }
+        if (mode == LengthMode.STRETCH && dom.second > 0.999 * len) {
+            val lo = minOf(coord(a, dom.first), coord(b, dom.first)); val hi = maxOf(coord(a, dom.first), coord(b, dom.first))
+            return setSpan(m, dom.first, lo, hi, newLen)
+        }
+        val u = d * (1.0 / len)
+        return if (mode == LengthMode.MOVE_I) ModelEditor.moveNode(m, mem.i, b - u * newLen).let { merge(it) }
+        else ModelEditor.moveNode(m, mem.j, a + u * newLen).let { merge(it) }
+    }
+
+    /** Grid lines (unique coordinates) along [axis], 10 mm tolerance. */
+    fun gridLines(m: FrameModel, axis: Char): List<Double> =
+        m.nodes.map { coord(it.pos, axis) }.sorted().fold(ArrayList()) { acc, x -> if (acc.isEmpty() || x - acc.last() > 0.01) acc += x; acc }
+
     // ---- selection helpers
     private fun dirZ(m: FrameModel, mem: Member): Double {
         val d = m.node(mem.j).pos - m.node(mem.i).pos

@@ -201,6 +201,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var dims by remember { mutableStateOf(true) }
     var ucs by remember { mutableStateOf(Vec3(0.0, 0.0, 0.0)) }
     var wallMode by remember { mutableStateOf(false) }
+    var dimEdit by remember { mutableStateOf<com.structura.app.ui.fem.DimSeg?>(null) }
+    var lenEdit by remember { mutableStateOf<Int?>(null) }
+    var coordEdit by remember { mutableStateOf<Int?>(null) }
     var wallT by remember { mutableStateOf("230") }
     var wallH by remember { mutableStateOf("3.0") }
     var steel by remember(model) { mutableStateOf<List<SteelModelCheck.MemberCheck>>(emptyList()) }
@@ -329,6 +332,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     }
 
     fun onTap(t: TapInfo) {
+        if (t.dim != null) { if (mode != Mode.ANALYSE) dimEdit = t.dim; return }
         when (mode) {
             Mode.EDIT -> onEditTap(t)
             Mode.LOADS -> {
@@ -425,7 +429,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             )
             // caption
             val caption = when (mode) {
-                Mode.MODEL -> "Tap a member or node to inspect"
+                Mode.MODEL -> if (dims) "Tap a member or node to inspect · tap a dimension value to change it" else "Tap a member or node to inspect"
                 Mode.EDIT -> tool.hint
                 Mode.LOADS -> if (wallMode) "Tap beams to place a ${wallT} mm wall, ${wallH} m high (DL)" else "Case $loadCase · tap ${if (onMembers) "members for a UDL" else "nodes for a load"}"
                 Mode.ANALYSE -> analysisError ?: shown?.let { (c, r) -> "${view.label} · ${c.name}" + if (view == ResultView.DEFORMED) " · δmax ${fmt1(max(r.maxDisplacement().second, r.maxMemberDeflection()) * 1000)} mm" else "" } ?: "Analysing…"
@@ -570,6 +574,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                     commit(ModelOps.setRole(model, setOf(im.id), r), "M${im.id}: ${r.label}") } }
                             }
                             Kv("Nodes", "N${im.i} → N${im.j}")
+                            Strip(pad = false) {
+                                Text("Length ${fmtL((model.node(im.j).pos - model.node(im.i).pos).length)}", color = InkB, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Pill("✎ Edit length", false) { lenEdit = im.id }
+                            }
                             Kv("Section", "${im.section.name} (b ${fmt0(im.section.b * 1000)}, h ${fmt0(im.section.h * 1000)} mm, A ${fmt0(im.section.a * 1e6)} mm²)")
                             Kv("Material", "${im.material.name} · E ${fmt0(im.material.e / 1000)} MPa · γ ${fmt1(im.material.gamma)} kN/m³")
                             Strip(pad = false) {
@@ -665,6 +673,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         r.reactions[inode.id]?.let { f -> Kv("Reaction", "Fx ${fmt1(f[0])}, Fy ${fmt1(f[1])}, Fz ${fmt1(f[2])} kN; Mx ${fmt1(f[3])}, My ${fmt1(f[4])}, Mz ${fmt1(f[5])} kN·m") }
                     }
                     Strip(pad = false) {
+                        Pill("✎ Coordinates", false) { coordEdit = inode.id }
                         Pill("⇄ Move", false) { opSel = ModelOps.Sel(nodes = setOf(inode.id)); op = EditOp.MOVE }
                         if (nl.isNotEmpty()) Pill("Clear loads", false) { commit(ModelEditor.clearLoadsAtNode(model, inode.id), "Loads at N${inode.id} cleared") }
                         Pill("🗑 Delete", false) { commit(ModelEditor.deleteNode(model, inode.id), "N${inode.id} deleted"); inspN = null }
@@ -686,6 +695,17 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             validation?.let { v -> Text("✘${v.errors} ⚠${v.warnings}", color = InkB, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable { showValidation = true }.padding(start = 8.dp)) }
         }
+    }
+
+    dimEdit?.let { d ->
+        DimensionDialog(d, model, onDismiss = { dimEdit = null }) { m2, msg -> commit(m2, msg); dimEdit = null }
+    }
+    lenEdit?.let { id ->
+        model.members.firstOrNull { it.id == id }?.let { mem -> LengthDialog(mem, model, onDismiss = { lenEdit = null }) { m2, msg -> commit(m2, msg); lenEdit = null } } ?: run { lenEdit = null }
+    }
+    coordEdit?.let { id ->
+        model.nodes.firstOrNull { it.id == id }?.let { n -> CoordDialog(n, onDismiss = { coordEdit = null }) { p ->
+            commit(ModelOps.merge(ModelEditor.moveNode(model, id, p)), "N$id moved to (${fmtL(p.x)}, ${fmtL(p.y)}, ${fmtL(p.z)})"); coordEdit = null } } ?: run { coordEdit = null }
     }
 
     op?.let { o ->
@@ -740,6 +760,90 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
 }
 
 private fun num(s: String) = s.replace(',', '.').toDoubleOrNull() ?: 0.0
+
+/** Length in the display unit (m or ft) with the unit. */
+private fun fmtL(m: Double) = String.format(java.util.Locale.US, "%.3f %s", m / Units.len, if (Units.imperial) "ft" else "m")
+private fun showL(m: Double) = String.format(java.util.Locale.US, "%.3f", m / Units.len)
+
+@Composable
+private fun DimensionDialog(d: com.structura.app.ui.fem.DimSeg, model: FrameModel, onDismiss: () -> Unit, onApply: (FrameModel, String) -> Unit) {
+    var v by remember(d) { mutableStateOf(showL(d.to - d.from)) }
+    var beyond by remember(d) { mutableStateOf(true) }
+    var err by remember(d) { mutableStateOf<String?>(null) }
+    val axisName = when (d.axis) { 'X' -> "X (bay)"; 'Y' -> "Y (bay)"; else -> "Z (storey height)" }
+    fun c(n: com.structura.core.fem.Node) = when (d.axis) { 'X' -> n.x; 'Y' -> n.y; else -> n.z }
+    val moving = if (beyond) model.nodes.count { c(it) >= d.to - 0.005 } else model.nodes.count { c(it) <= d.from + 0.005 }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Dimension along $axisName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Between grid lines ${fmtL(d.from)} and ${fmtL(d.to)} — now ${fmtL(d.to - d.from)}", fontSize = 13.sp)
+                androidx.compose.material3.OutlinedTextField(v, { v = it; err = null }, label = { Text("New length (${if (Units.imperial) "ft" else "m"})") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.RadioButton(beyond, { beyond = true }); Text("Shift everything beyond (${if (d.axis == 'Z') "storeys above" else "bays after"})", fontSize = 13.sp) }
+                Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.RadioButton(!beyond, { beyond = false }); Text("Shift everything before (${if (d.axis == 'Z') "levels below" else "bays before"})", fontSize = 13.sp) }
+                Text("$moving node(s) move; members, supports and loads attached to them follow, so the members across this bay stretch.", color = Grey, fontSize = 12.sp)
+                err?.let { Text(it, color = InkB, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            val nl = num(v) * Units.len
+            runCatching { com.structura.core.fem.ModelOps.setSpan(model, d.axis, d.from, d.to, nl, beyond) }
+                .onSuccess { onApply(it, "${d.axis} dimension ${fmtL(d.to - d.from)} → ${fmtL(nl)}") }.onFailure { err = it.message }
+        }) { Text("Apply") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun LengthDialog(mem: com.structura.core.fem.Member, model: FrameModel, onDismiss: () -> Unit, onApply: (FrameModel, String) -> Unit) {
+    val len = (model.node(mem.j).pos - model.node(mem.i).pos).length
+    var v by remember(mem.id) { mutableStateOf(showL(len)) }
+    var mode by remember(mem.id) { mutableStateOf(com.structura.core.fem.ModelOps.LengthMode.STRETCH) }
+    var err by remember(mem.id) { mutableStateOf<String?>(null) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Length of M${mem.id}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("N${mem.i} → N${mem.j}, now ${fmtL(len)}", fontSize = 13.sp)
+                androidx.compose.material3.OutlinedTextField(v, { v = it; err = null }, label = { Text("New length (${if (Units.imperial) "ft" else "m"})") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                com.structura.core.fem.ModelOps.LengthMode.entries.forEach { lm -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.RadioButton(mode == lm, { mode = lm }); Text(lm.label, fontSize = 13.sp) } }
+                Text("Stretch keeps the frame regular (all members on the grid line move together); it applies to members along X, Y or Z — inclined members move an end node.", color = Grey, fontSize = 12.sp)
+                err?.let { Text(it, color = InkB, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            val nl = num(v) * Units.len
+            runCatching { com.structura.core.fem.ModelOps.setMemberLength(model, mem.id, nl, mode) }
+                .onSuccess { onApply(it, "M${mem.id} length ${fmtL(len)} → ${fmtL(nl)}") }.onFailure { err = it.message }
+        }) { Text("Apply") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun CoordDialog(n: com.structura.core.fem.Node, onDismiss: () -> Unit, onApply: (Vec3) -> Unit) {
+    var x by remember(n.id) { mutableStateOf(showL(n.x)) }; var y by remember(n.id) { mutableStateOf(showL(n.y)) }; var z by remember(n.id) { mutableStateOf(showL(n.z)) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Coordinates of N${n.id}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(Triple("X", x) { s: String -> x = s }, Triple("Y", y) { s: String -> y = s }, Triple("Z", z) { s: String -> z = s }).forEach { (lab, value, set) ->
+                    androidx.compose.material3.OutlinedTextField(value, set, label = { Text("$lab (${if (Units.imperial) "ft" else "m"})") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                }
+                Text("Only this node moves; its members follow. To move a whole grid line, tap its dimension value instead.", color = Grey, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onApply(Vec3(num(x) * Units.len, num(y) * Units.len, num(z) * Units.len)) }) { Text("Apply") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
 private fun fmt0(v: Double) = String.format(java.util.Locale.US, "%.0f", v)
 private fun fmt1(v: Double) = String.format(java.util.Locale.US, "%.1f", v)
 private fun fmt2(v: Double) = String.format(java.util.Locale.US, "%.2f", v)

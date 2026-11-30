@@ -142,7 +142,24 @@ enum class Plane(val label: String) { XY("XY (plan)"), XZ("XZ (front)"), YZ("YZ 
 data class WorkPlane(val plane: Plane = Plane.XY, val offset: Double = 0.0, val snap: Double = 1.0, val visible: Boolean = true)
 
 /** What a tap hit: nearest node / member within reach, and the snapped point on the work plane. */
-data class TapInfo(val node: Int?, val member: Int?, val planePoint: Vec3?, val panel: Int? = null)
+data class TapInfo(val node: Int?, val member: Int?, val planePoint: Vec3?, val panel: Int? = null, val dim: DimSeg? = null)
+
+/** One segment of a grid dimension chain: the bay between grid lines [from] and [to] along [axis], drawn from [a] to [b]. */
+data class DimSeg(val axis: Char, val from: Double, val to: Double, val a: Vec3, val b: Vec3)
+
+/** Dimension chains of the model: X along the front, Y along the right, Z (storeys) on the left. */
+fun dimSegments(model: FrameModel): List<DimSeg> {
+    if (model.nodes.isEmpty()) return emptyList()
+    val xs = model.nodes.map { it.x }; val ys = model.nodes.map { it.y }; val zs = model.nodes.map { it.z }
+    val size = maxOf(xs.max() - xs.min(), ys.max() - ys.min(), zs.max() - zs.min(), 1.0)
+    val off = 0.10 * size; val z0 = zs.min()
+    fun uniq(v: List<Double>) = v.sorted().fold(ArrayList<Double>()) { acc, x -> if (acc.isEmpty() || x - acc.last() > 0.01) acc += x; acc }
+    val out = ArrayList<DimSeg>()
+    uniq(xs).zipWithNext { a, b -> out += DimSeg('X', a, b, Vec3(a, ys.min() - off, z0), Vec3(b, ys.min() - off, z0)) }
+    uniq(ys).zipWithNext { a, b -> out += DimSeg('Y', a, b, Vec3(xs.max() + off, a, z0), Vec3(xs.max() + off, b, z0)) }
+    uniq(zs).zipWithNext { a, b -> out += DimSeg('Z', a, b, Vec3(xs.min() - off, ys.min() - off, a), Vec3(xs.min() - off, ys.min() - off, b)) }
+    return out
+}
 
 /** Orbit camera, hoistable so screens can set Top / Front / Right presets. */
 class Camera(yaw: Float = -35f, pitch: Float = 25f) {
@@ -245,6 +262,7 @@ fun FrameView3D(
     annotations: Annotations = Annotations(),
 ) {
     viewDark = dark && !mono
+    val annState by rememberUpdatedState(annotations)
     viewMono = mono
     val touchCallback by rememberUpdatedState(onTouch)
     var canvasSize by remember { mutableStateOf(Size(1f, 1f)) }
@@ -300,6 +318,11 @@ fun FrameView3D(
                     val wp = wpState
                     val pj = Projector(m, camera.yaw, camera.pitch, camera.zoom, canvasSize.width, canvasSize.height,
                         wp?.let { gridCorners(m, it).toList() } ?: emptyList(), camera.panX, camera.panY)
+                    // a tap on a dimension value (when dimensions are shown) edits that dimension
+                    if (annState.dimensions && tapInfoCallback != null) {
+                        val dh = dimSegments(m).map { d -> d to (((pj.screen(d.a) + pj.screen(d.b)) / 2f) - tap).getDistance() }.filter { it.second < 46f }.minByOrNull { it.second }
+                        if (dh != null) { tapInfoCallback?.invoke(TapInfo(null, null, null, null, dh.first)); return@detectTapGestures }
+                    }
                     val hit = m.nodes.minByOrNull { (pj.screen(it.pos) - tap).getDistance() }
                     val nodeHit = if (hit != null && (pj.screen(hit.pos) - tap).getDistance() < 48f) hit.id else null
                     tapCallback?.invoke(nodeHit)
@@ -649,30 +672,28 @@ private fun DrawScope.annotate(pj: Projector, model: FrameModel, an: Annotations
         text(t, mid + Offset(5f, 16f))
     }
     if (an.dimensions) {
-        // grid dimension chains: X along the front (y min), Y along the right (x max), Z on the left (x min, y min)
-        fun uniq(v: List<Double>) = v.sorted().fold(ArrayList<Double>()) { acc, x -> if (acc.isEmpty() || x - acc.last() > 0.01) acc += x; acc }
-        val ux = uniq(xs); val uy = uniq(ys); val uz = uniq(zs)
+        // grid dimension chains (tap a value to edit it)
         val off = 0.10 * size
         val z0 = zs.min()
-        fun chain(pts: List<Vec3>, normal: Vec3) {
-            if (pts.size < 2) return
-            for (k in 0 until pts.size - 1) {
-                val a = pts[k]; val b = pts[k + 1]
-                val sa = pj.screen(a); val sb = pj.screen(b)
-                drawLine(ink, sa, sb, 1.3f)
-                for (q in listOf(a, b)) {                     // 45° tick + extension stub
-                    val sq = pj.screen(q)
-                    drawLine(ink, sq + Offset(-5f, 5f), sq + Offset(5f, -5f), 1.6f)
-                    drawLine(ink.copy(alpha = 0.45f), sq, pj.screen(q - normal * (off * 0.6)), 0.8f)
-                }
-                val len = (b - a).length
-                text(String.format(java.util.Locale.US, "%.2f", len), (sa + sb) / 2f + Offset(-14f, -6f))
+        fun uniq(v: List<Double>) = v.sorted().fold(ArrayList<Double>()) { acc, x -> if (acc.isEmpty() || x - acc.last() > 0.01) acc += x; acc }
+        val ux = uniq(xs); val uy = uniq(ys); val uz = uniq(zs)
+        for (d in dimSegments(model)) {
+            val sa = pj.screen(d.a); val sb = pj.screen(d.b)
+            val normal = when (d.axis) { 'X' -> Vec3(0.0, -1.0, 0.0); 'Y' -> Vec3(1.0, 0.0, 0.0); else -> Vec3(-1.0, -1.0, 0.0).unit() }
+            drawLine(ink, sa, sb, 1.3f)
+            for (q in listOf(d.a, d.b)) {
+                val sq = pj.screen(q)
+                drawLine(ink, sq + Offset(-5f, 5f), sq + Offset(5f, -5f), 1.6f)
+                drawLine(ink.copy(alpha = 0.45f), sq, pj.screen(q - normal * (off * 0.6)), 0.8f)
             }
-            val sa = pj.screen(pts.first()); val sb = pj.screen(pts.last())
+            val mid = (sa + sb) / 2f
+            val t = String.format(java.util.Locale.US, "%.2f", d.to - d.from)
+            // value in a small box so it reads as editable
+            val w = paint.measureText(t) + 10f
+            drawRect(Color.White, mid + Offset(-w / 2, -16f), androidx.compose.ui.geometry.Size(w, 22f))
+            drawRect(ink.copy(alpha = 0.6f), mid + Offset(-w / 2, -16f), androidx.compose.ui.geometry.Size(w, 22f), style = Stroke(1f))
+            drawIntoCanvas { it.nativeCanvas.drawText(t, mid.x - w / 2 + 5f, mid.y + 1f, paint) }
         }
-        chain(ux.map { Vec3(it, ys.min() - off, z0) }, Vec3(0.0, -1.0, 0.0))
-        if (uy.size >= 2) chain(uy.map { Vec3(xs.max() + off, it, z0) }, Vec3(1.0, 0.0, 0.0))
-        if (uz.size >= 2) chain(uz.map { Vec3(xs.min() - off, ys.min() - off, it) }, Vec3(-1.0, -1.0, 0.0).unit())
         // overall lengths outside the chains
         if (ux.size > 2) text("ΣX ${String.format(java.util.Locale.US, "%.2f", ux.last() - ux.first())} m", pj.screen(Vec3(ux.last(), ys.min() - 1.8 * off, z0)), bold)
         if (uy.size > 2) text("ΣY ${String.format(java.util.Locale.US, "%.2f", uy.last() - uy.first())} m", pj.screen(Vec3(xs.max() + 1.8 * off, uy.last(), z0)), bold)

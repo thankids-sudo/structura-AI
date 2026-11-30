@@ -44,6 +44,29 @@ class ModelOpsTest {
     }
 
     @Test
+    fun dimensions_editGridAndLengths() {
+        val m = portal()
+        val (two, _) = ModelOps.copy(m, ModelOps.Sel(members = setOf(2, 3)), Vec3(5.0, 0.0, 0.0), 1)   // bays 5 + 5
+        // first bay 5 → 6 m: the second bay shifts, keeps 5 m
+        val a = ModelOps.setSpan(two, 'X', 0.0, 5.0, 6.0)
+        assertEquals(listOf(0.0, 6.0, 11.0), ModelOps.gridLines(a, 'X'))
+        assertEquals(a.nodes.size, two.nodes.size)
+        // storey 3 → 3.5 m: top nodes rise, base stays
+        val b = ModelOps.setSpan(two, 'Z', 0.0, 3.0, 3.5)
+        assertEquals(listOf(0.0, 3.5), ModelOps.gridLines(b, 'Z'))
+        assertTrue(b.supports.all { b.node(it.node).z == 0.0 })
+        // shift before: the first line moves back instead
+        val c = ModelOps.setSpan(two, 'X', 5.0, 10.0, 4.0, beyond = false)
+        assertEquals(listOf(1.0, 6.0, 10.0), ModelOps.gridLines(c, 'X'))
+        // member length: stretch (axis-aligned) and move j (inclined)
+        val d = ModelOps.setMemberLength(m, 1, 4.0)                  // column 3 → 4 m stretches the storey
+        assertEquals(4.0, d.node(3).z, 1e-9)
+        val e = ModelOps.setMemberLength(m, 2, 7.0, ModelOps.LengthMode.MOVE_J)
+        assertEquals(7.0, (e.node(3).pos - e.node(2).pos).length, 1e-9)
+        assertTrue(FrameSolver.analyseAll(a, LoadCombination.forModel(a.loadCases)).isNotEmpty())
+    }
+
+    @Test
     fun rccModelDesign_beamsAndColumns() {
         val m = portal()
         val res = FrameSolver.analyseAll(m, LoadCombination.forModel(m.loadCases))
