@@ -655,6 +655,14 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         validation?.let { v -> Pill("Validation ✘${v.errors} ⚠${v.warnings}", v.errors > 0) { showValidation = true } }
                         rcc?.let { r -> Text("RCC ${r.size} · steel ${steel.size} · ✘ ${r.count { !it.ok } + steel.count { !it.ok }}", color = InkB, fontSize = 12.sp) }
                         Pill("PDF", false) { report() }
+                        rcc?.let { r -> Drop("Junction details", listOf("Exterior joint", "Interior joint", "Roof joint", "Column splice", "Footing–column")) { k ->
+                            runCatching {
+                                val js = com.structura.core.fem.MemberDrawings.junctions(model, r, footings)
+                                js.getOrNull(k)?.let { d -> inlineDwg = d to { com.structura.core.report.ReportDoc(d.title, "SP 34 / IS 13920",
+                                    com.structura.core.report.DrawingFigure.all(d) + listOf(com.structura.core.report.ReportDoc.Block.Steps(com.structura.core.report.DrawingFigure.notes(d)))) }; dwgFit++ }
+                                    ?: run { status = "Junction details need a designed beam and column" }
+                            }.onFailure { status = "Junction: ${it.message}" }
+                        } }
                         archRes?.let { ar -> Pill("Arch sheet η ${fmt2(ar.maxUtil)} λcr ${fmt2(ar.lambdaCr)} ${if (ar.maxUtil <= 1 && ar.lambdaCr > 1) "✔" else "✘"}", false) {
                             runCatching { com.structura.app.report.PdfExport.share(context, ar.report) }.onFailure { status = "Arch report: ${it.message}" } } }
                         gutterRes?.let { (g, bd) -> Pill("Gutter ${if (g.ok) "✔" else "✘"} ›", false) {

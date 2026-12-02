@@ -22,6 +22,7 @@ object ProjectReport {
         steelDet: com.structura.core.steel.SteelDetailing.ModelDetail? = null,
         arch: com.structura.core.roof.ArchRoof.Result? = null,
         gutter: com.structura.core.rcc.Gutter.Result? = null,
+        drawings: Boolean = true,
     ): ReportDoc {
         val base = FemReportDoc.build(model, results, steel, ResultCheck.review(model, results))
         val rb = ReportDoc.Builder("", "")
@@ -107,6 +108,49 @@ object ProjectReport {
                 "Column laps only in the middle half, cranked 1:6; starters on the footing mat with 90° legs; footings founded at the set depth on a 100 mm PCC bed with a pedestal.",
                 "Slabs: bottom bars into the beams, top bars 0.3 l over continuous and 0.1 l over discontinuous edges (SP 34 Sec. 9, Annex D-1.7); 135° hooks max(10φ, 75).",
             ))
+        }
+        if (drawings) {
+            val fig = com.structura.core.report.DrawingFigure
+            val groups = runCatching { MemberDrawings.groups(model, rcc, footings) }.getOrDefault(emptyList())
+            if (groups.isNotEmpty()) {
+                rb.h("Member detail drawings (SP 34 / IS 456 / IS 13920)")
+                rb.table(listOf("Type", "Members / nodes", "Drawing"), groups.map { g ->
+                    listOf(g.mark, g.members.joinToString(", ") { (if (g.mark.startsWith("F")) "N" else "M") + it }, g.drawing.title)
+                }, listOf(0.5f, 3f, 2.5f))
+                for (g in groups) {
+                    rb.p("${g.mark} — ${g.drawing.title} · ${if (g.mark.startsWith("F")) "nodes" else "members"} ${g.members.joinToString(", ")}")
+                    fig.all(g.drawing).forEach { rb.fig(it) }
+                    rb.steps(fig.notes(g.drawing))
+                }
+            }
+            val junctions = runCatching { MemberDrawings.junctions(model, rcc, footings) }.getOrDefault(emptyList())
+            if (junctions.isNotEmpty()) {
+                rb.h("Junction details (SP 34, IS 13920)")
+                rb.p("Typical details drawn with the governing beam and column of this project; apply at every joint of the same type.")
+                for (j in junctions) { fig.all(j).forEach { rb.fig(it) }; rb.steps(fig.notes(j)) }
+            }
+            if (model.sunshades.isNotEmpty()) {
+                rb.h("Lintel and sunshade details")
+                model.sunshades.entries.groupBy { (id, pj) -> pj to model.members.firstOrNull { it.id == id }?.section }.forEach { (key, items) ->
+                    val sec = key.second ?: return@forEach
+                    val mem = model.members.first { it.id == items.first().key }
+                    val r = com.structura.core.rcc.Sunshade.design(key.first * 1000, sec.b * 1000, RccModelDesign.fck(mem.material) ?: 25.0)
+                    val dwg = com.structura.core.drawing.SunshadeDetailer.detail(r, sec.b * 1000, sec.h * 1000)
+                    rb.p("Members ${items.joinToString(", ") { "M" + it.key }}"); fig.all(dwg).forEach { rb.fig(it) }
+                }
+            }
+            if (gutter != null && model.arch != null) {
+                val eb = ArchRoofLoads.eaves(model, model.arch).firstOrNull()?.first
+                val dwg = com.structura.core.drawing.GutterDetailer.detail(gutter, (eb?.section?.h ?: 0.6) * 1000)
+                rb.h("Eave beam and gutter detail"); fig.all(dwg).forEach { rb.fig(it) }
+            }
+            if (steelDet != null) {
+                val shown = HashSet<String>()
+                val dwgs = ArrayList<com.structura.core.drawing.Drawing>()
+                for (c in steelDet.cleats) { val sec = steelDet.sections[c.member] ?: continue; if (shown.add("c" + c.summary + sec.name)) dwgs += com.structura.core.drawing.SteelDetailer.cleat(c, sec) }
+                for (b in steelDet.bases) { val sec = steelDet.sections[b.member] ?: continue; if (shown.add("b" + b.summary + sec.name)) dwgs += com.structura.core.drawing.SteelDetailer.basePlate(b, sec) }
+                if (dwgs.isNotEmpty()) { rb.h("Steel connection details (IS 800, SP 6(1))"); dwgs.take(20).forEach { d -> fig.all(d).forEach { rb.fig(it) } } }
+            }
         }
         rb.h("Element checks")
         for (d in rcc.sortedBy { it.member }) { rb.p("M${d.member} — ${d.summary}"); rb.checks(d.checks) }
