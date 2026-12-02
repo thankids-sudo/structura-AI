@@ -53,7 +53,23 @@ object FootingDesigner {
         fck >= 40 -> 1.9; fck >= 35 -> 1.7; fck >= 30 -> 1.5; fck >= 25 -> 1.4; fck >= 20 -> 1.2; else -> 1.0
     }
 
+    /**
+     * Designs the footing; when the bars cannot develop Ld even with a 90° bend (small, lightly loaded pads), the plan is
+     * enlarged in 100 mm steps (≤ 1 m) until anchorage passes (Cl. 26.2.1, 34.2.4.3).
+     */
     fun design(inp: FootingInput): FootingResult {
+        fun devFails(r: FootingResult) = r.checks.any { it.item == "Development length" && it.status == Status.FAIL }
+        var r = designOnce(inp, 0.0)
+        var grow = 0.0
+        while (devFails(r) && grow < 1.0 - 1e-9) {
+            grow += 0.1
+            r = designOnce(inp, grow)
+        }
+        if (grow > 0 && !devFails(r)) r = r.copy(steps = r.steps + "Plan enlarged by ${f1(grow * 1000)} mm each way so the bars develop Ld (Cl. 26.2.1, 34.2.4.3)")
+        return r
+    }
+
+    private fun designOnce(inp: FootingInput, grow: Double): FootingResult {
         val checks = ArrayList<DesignCheck>()
         val steps = ArrayList<String>()
         val area = (1 + inp.selfWeightAllowance) * inp.serviceLoad / inp.sbc     // m²
@@ -81,7 +97,7 @@ object FootingDesigner {
             lw0 = ceil(lw0 * 20 - 1e-6) / 20; bw0 = ceil(bw0 * 20 - 1e-6) / 20
             steps += "Enlarged for eccentricity: L × B = ${f2(lw0)} × ${f2(bw0)} m (qmax ≤ SBC, qmin ≥ 0)"
         }
-        val lwF = lw0; val bwF = bw0
+        val lwF = lw0 + grow; val bwF = bw0 + grow
         val qu = inp.factoredLoad / (lwF * bwF)
         val (qmaxS, qminS) = qPair(lwF, bwF)
         checks += DesignCheck("Bearing pressure (service)", "qmax ${f1(qmaxS)} kN/m²", "≤ SBC ${f1(inp.sbc)} kN/m²", if (qmaxS <= inp.sbc + 1e-6) Status.PASS else Status.FAIL, IS456.ref("Cl. 34.1"))

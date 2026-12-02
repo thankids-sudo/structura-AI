@@ -134,5 +134,8 @@ class LateralApplyTest {
         val g = SlabSystem.withSlabLoads(Godown.build(Godown.Input()))
         val gc = LoadCombination.forModel(g.loadCases).filter { c -> c.factors.keys.any { it == LoadCase.WL || it == LoadCase.WY } }
         assertTrue(gc.isNotEmpty() && gc.all { (it.factors[LoadCase.WU] ?: 0.0) > 0 })
+        val gr = FrameSolver.analyseAll(g, LoadCombination.forModel(g.loadCases))
+        assertTrue(RccModelDesign.designFootings(g, gr).all { it.ok })          // small post pads enlarged until Ld develops
+        assertTrue(RccModelDesign.design(g, gr).all { it.ok })
     }
 }
