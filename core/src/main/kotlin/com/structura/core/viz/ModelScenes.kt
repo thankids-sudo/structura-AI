@@ -181,6 +181,21 @@ object ModelScenes {
                         listOf(w / 2 - 0.1 to 0.1, w / 2 to 0.1, w / 2 to 0.1 + arch.gutterD, w / 2 - 0.1 to 0.1 + arch.gutterD)))
                     sb.solid(Solids.sweep(a0, b0, across, V(0.0, 0.0, 1.0), q), Mat.CONCRETE)
             }
+            // gable walls (230 masonry) under the arch at both ends, with a 4 m wide rolling-shutter opening in the middle
+            val zBase = model.nodes.minOf { it.z }
+            val along = if (arch.spanAlongX) V(0.0, 1.0, 0.0) else V(1.0, 0.0, 0.0)
+            val acrossV = if (arch.spanAlongX) V(1.0, 0.0, 0.0) else V(0.0, 1.0, 0.0)
+            val org = V(arch.x0, arch.y0, 0.0)
+            val door = min(4.0, l / 3); val doorH = min(4.0, arch.z - zBase - 0.6)
+            for (s0 in listOf(0.0, arch.length - 0.23)) for (k in 0 until n) {
+                val c0 = l * k / n; val c1 = l * (k + 1) / n
+                val z0 = pt(k.toDouble() / n, 0.0).z; val z1 = pt((k + 1.0) / n, 0.0).z
+                val inDoor = abs((c0 + c1) / 2 - l / 2) < door / 2 && doorH > 2.0
+                val zb = if (inDoor) zBase + doorH else zBase
+                sb.solid(Solids.sweep(org + along * s0, org + along * (s0 + 0.23), acrossV, V(0.0, 0.0, 1.0),
+                    listOf(c0 to zb, c1 to zb, c1 to z1, c0 to z0)), Mat.MASONRY)
+            }
+            if (doorH > 2.0) sb.label(org + acrossV * (l / 2) + V(0.0, 0.0, zBase + doorH + 0.3), "rolling shutter ${f2(door)} × ${f2(doorH)} m")
             if (arch.tied) for (k in 0..(arch.length / 3.0).toInt()) {
                 val sAl = min(arch.length, k * 3.0)
                 sb.member(pt(0.0, sAl), pt(1.0, sAl), 20.0)                                                            // tie rods

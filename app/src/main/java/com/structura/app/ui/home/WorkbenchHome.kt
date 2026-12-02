@@ -226,6 +226,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var wallT by remember { mutableStateOf("230") }
     var wallH by remember { mutableStateOf("3.0") }
     var steel by remember(model) { mutableStateOf<List<SteelModelCheck.MemberCheck>>(emptyList()) }
+    var archRes by remember(model) { mutableStateOf<com.structura.core.roof.ArchRoof.Result?>(null) }
+    var gutterRes by remember(model) { mutableStateOf<Pair<com.structura.core.rcc.Gutter.Result, Double>?>(null) }
     var steelDet by remember(model) { mutableStateOf<com.structura.core.steel.SteelDetailing.ModelDetail?>(null) }
     var validation by remember(model) { mutableStateOf<Validation.Report?>(null) }
     var showValidation by remember { mutableStateOf(false) }
@@ -279,6 +281,13 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 val f = withContext(Dispatchers.Default) { RccModelDesign.designFootings(model, res) }
                 slabDes = withContext(Dispatchers.Default) { com.structura.core.fem.SlabSystem.design(model) }
                 steelDet = withContext(Dispatchers.Default) { runCatching { com.structura.core.steel.SteelDetailing.forModel(model, s) }.getOrNull() }
+                model.arch.let { a ->
+                    archRes = a?.let { withContext(Dispatchers.Default) { runCatching { com.structura.core.fem.ArchRoofLoads.sheet(it) }.getOrNull() } }
+                    gutterRes = a?.let { aa ->
+                        val eb = com.structura.core.fem.ArchRoofLoads.eaves(model, aa).firstOrNull()?.first
+                        runCatching { com.structura.core.rcc.Gutter.forArch(aa, (eb?.section?.b ?: 0.45) * 1000, eb?.let { RccModelDesign.fck(it.material) } ?: 25.0) to ((eb?.section?.h ?: 0.6) * 1000) }.getOrNull()
+                    }
+                }
                 rcc = r; steel = s; footings = f
                 validation = withContext(Dispatchers.Default) { Validation.run(com.structura.core.fem.SlabSystem.withSlabLoads(model), res, r, s, f, slabDes) }
                 val bad = r.count { !it.ok } + s.count { !it.ok } + f.count { !it.ok }
@@ -643,6 +652,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         validation?.let { v -> Pill("Validation ✘${v.errors} ⚠${v.warnings}", v.errors > 0) { showValidation = true } }
                         rcc?.let { r -> Text("RCC ${r.size} · steel ${steel.size} · ✘ ${r.count { !it.ok } + steel.count { !it.ok }}", color = InkB, fontSize = 12.sp) }
                         Pill("PDF", false) { report() }
+                        archRes?.let { ar -> Pill("Arch sheet η ${fmt2(ar.maxUtil)} λcr ${fmt2(ar.lambdaCr)} ${if (ar.maxUtil <= 1 && ar.lambdaCr > 1) "✔" else "✘"}", false) {
+                            runCatching { com.structura.app.report.PdfExport.share(context, ar.report) }.onFailure { status = "Arch report: ${it.message}" } } }
+                        gutterRes?.let { (g, bd) -> Pill("Gutter ${if (g.ok) "✔" else "✘"} ›", false) {
+                            inlineDwg = com.structura.core.drawing.GutterDetailer.detail(g, bd) to { com.structura.core.rcc.MemberReports.gutter(g, bd) }; dwgFit++ } }
                     }
                 }
             }

@@ -133,4 +133,14 @@ object MemberReports {
         rb.h("4. Detail drawing"); DrawingFigure.all(dwg).forEach { rb.fig(it) }
         return rb.build()
     }
+
+    fun gutter(g: Gutter.Result, beamD: Double): ReportDoc {
+        val dwg = com.structura.core.drawing.GutterDetailer.detail(g, beamD)
+        val rb = ReportDoc.Builder("RCC eave gutter — ${f0(g.w)} × ${f0(g.h)} mm", "IS 456 · IS 3370-2 · SP 34 · NBC Part 9")
+        rb.h("1. Data").kv("Gutter" to g.summary)
+        rb.h("2. Calculation").steps(g.steps)
+        rb.h("3. Checks").checks(g.checks)
+        rb.h("4. Detail drawing"); DrawingFigure.all(dwg).forEach { rb.fig(it) }
+        return rb.build()
+    }
 }

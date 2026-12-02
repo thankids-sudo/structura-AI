@@ -486,6 +486,7 @@ data class CadEnt(
 data class ArchSpec(
     val x0: Double, val x1: Double, val y0: Double, val y1: Double, val z: Double, val rise: Double, val spanAlongX: Boolean,
     val tied: Boolean = false, val gutterW: Double = 0.3, val gutterD: Double = 0.25, val profileDepth: Double = 60.0, val sheetT: Double = 1.0,
+    val vb: Double = 44.0, val terrain: Int = 2, val rainfall: Double = 100.0,
 ) {
     val span get() = if (spanAlongX) x1 - x0 else y1 - y0
     val length get() = if (spanAlongX) y1 - y0 else x1 - x0

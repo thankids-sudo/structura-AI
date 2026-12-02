@@ -12,7 +12,20 @@ import kotlin.math.asin
  * Wind uplift on the sheet is checked in the Arch roof module (Roof rail); here it is conservative to omit it.
  */
 object ArchRoofLoads {
-    data class Line(val vDL: Double, val vLL: Double, val hDL: Double, val hLL: Double, val gDL: Double, val gLL: Double)
+    data class Line(val vDL: Double, val vLL: Double, val hDL: Double, val hLL: Double, val gDL: Double, val gLL: Double, val wUp: Double = 0.0)
+
+    /** Design wind pressure at the crown (IS 875-3 Cl. 7.2, Kd·Ka·Kc = 0.81 as in the Arch roof module), kN/m². */
+    fun windPressure(a: ArchSpec): Double {
+        val vz = a.vb * LateralLoads.k2(a.z + a.rise, a.terrain)
+        return 0.81 * 0.6 * vz * vz / 1000
+    }
+
+    /** Net uplift per eave per m: mean Cpe of the thirds (−0.6, −0.8, −0.5) with Cpi +0.2 over the plan, half to each eave. */
+    fun uplift(a: ArchSpec): Double = ((0.6 + 0.8 + 0.5) / 3 + 0.2) * windPressure(a) * a.span / 2
+
+    /** Full check of the corrugated sheet (IS 801 / IS 800, arch FEM with buckling) for this roof. */
+    fun sheet(a: ArchSpec): ArchRoof.Result = ArchRoof.design(ArchRoof.Input(span = a.span, rise = a.rise,
+        profile = ArchRoof.Profile(depth = a.profileDepth, t = a.sheetT), vb = a.vb, terrain = a.terrain, height = a.z))
 
     fun arcLength(span: Double, rise: Double): Double {
         val r = (span * span / 4 + rise * rise) / (2 * rise)
@@ -29,7 +42,7 @@ object ArchRoofLoads {
         val gPlan = g * s / l
         val hD = if (a.tied) 0.0 else gPlan * l * l / (8 * h)
         val hL = if (a.tied) 0.0 else q * l * l / (8 * h)
-        return Line(g * s / 2, q * l / 2, hD, hL, 25 * 2 * 0.1 * a.gutterD, 10 * a.gutterW * a.gutterD)
+        return Line(g * s / 2, q * l / 2, hD, hL, 25 * 2 * 0.1 * a.gutterD, 10 * a.gutterW * a.gutterD, uplift(a))
     }
 
     /** Eave members: horizontal members at springing level on the two eave lines; second = sign of the outward direction. */
@@ -58,6 +71,7 @@ object ArchRoofLoads {
                 MemberLoad(mem.id, LoadDir.GLOBAL_Z, -(l.vLL + l.gLL), LoadCase.LL),
                 if (l.hDL > 0) MemberLoad(mem.id, hz, out * l.hDL, LoadCase.DL) else null,
                 if (l.hLL > 0) MemberLoad(mem.id, hz, out * l.hLL, LoadCase.LL) else null,
+                MemberLoad(mem.id, LoadDir.GLOBAL_Z, l.wUp, LoadCase.WL),                         // wind uplift on the sheet
             )
         }
     }
@@ -100,7 +114,8 @@ object Godown {
         val rise = inp.span / inp.riseRatio
         var m = FrameModel(nodes, members, supports, title = "Godown ${fmt(inp.span)} × ${fmt(inp.bays * inp.bay)} m, arch roof",
             roles = roles, footings = supports.associate { it.node to FootingSpec(FootingType.PAD, inp.sbc) },
-            arch = ArchSpec(0.0, inp.span, 0.0, inp.bays * inp.bay, inp.eaves + inp.gutterBeam.second / 2, rise, spanAlongX = true, tied = inp.tied))
+            arch = ArchSpec(0.0, inp.span, 0.0, inp.bays * inp.bay, inp.eaves + inp.gutterBeam.second / 2, rise, spanAlongX = true, tied = inp.tied,
+                gutterW = (inp.gutterBeam.first - 0.2).coerceAtLeast(0.15)))
         if (inp.walls) m = ModelOps.addWallLoad(m, plinth, 0.23, inp.eaves - 0.45 - inp.gutterBeam.second / 2)
         return m
     }

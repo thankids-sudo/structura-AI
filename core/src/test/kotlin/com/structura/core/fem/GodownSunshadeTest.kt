@@ -62,3 +62,29 @@ class GodownSunshadeTest {
         assertTrue(com.structura.core.drawing.SunshadeDetailer.detail(Sunshade.design(600.0), 230.0, 300.0).views.size == 2)
     }
 }
+
+class GodownSheetGutterTest {
+    @Test
+    fun sheetGutterAndUplift() {
+        val m = Godown.build(Godown.Input(span = 12.0, bays = 4, bay = 5.0, eaves = 6.0))
+        val a = m.arch!!
+        assertEquals(0.25, a.gutterW, 1e-9)                          // 450 beam − 2 × 100 upstands
+        // wind: pd = 0.81·0.6·(44·k2)², uplift = (0.633 + 0.2)·pd·L/2
+        val up = ArchRoofLoads.uplift(a)
+        assertEquals((1.9 / 3 + 0.2) * ArchRoofLoads.windPressure(a) * 6.0, up, 1e-9)
+        val loaded = SlabSystem.withSlabLoads(m)
+        assertTrue(LoadCase.WL in loaded.loadCases)
+        val sheet = ArchRoofLoads.sheet(a)
+        assertTrue(sheet.maxUtil > 0 && sheet.thrust > 0)
+        val g = com.structura.core.rcc.Gutter.forArch(a, 450.0)
+        assertTrue(g.ok)
+        assertTrue(g.outlets >= 2)
+        assertTrue(g.capacity >= g.qOutlet / 2 - 1e-9 && g.spacing <= 300)
+        // 250 × 200 water channel at 1:200 — Manning by hand
+        val ar = 0.25 * 0.2; val r = ar / (0.25 + 0.4)
+        assertEquals(ar * Math.pow(r, 2.0 / 3) * Math.sqrt(1.0 / 200) / 0.013, com.structura.core.rcc.Gutter.capacity(0.25, 0.2), 1e-12)
+        assertEquals(2, com.structura.core.drawing.GutterDetailer.detail(g, 600.0).views.size)
+        val sc = ModelScenes.build(m, null, null)
+        assertTrue(sc.items.filterIsInstance<Scene3D.Solid>().count { it.mat == Scene3D.Mat.MASONRY } > 20)
+    }
+}
