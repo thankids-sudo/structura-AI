@@ -183,6 +183,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var sheet by remember { mutableStateOf<Phase?>(null) }
     var menu by remember { mutableStateOf(false) }
     var godownDlg by remember { mutableStateOf(false) }
+    /** Selection pick: 0 tap, 1 window / crossing box, 2 lasso; selRemove = drag removes from the selection. */
+    var pick by remember { mutableStateOf(1) }
+    var selRemove by remember { mutableStateOf(false) }
     var lateralDlg by remember { mutableStateOf<Int?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
@@ -531,13 +534,18 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 onTap = { onTap(it) },
                 selectedNode = inspN, selectedMember = inspM, pendingNode = pending,
                 selectedNodes = sel.nodes, selectedMembers = sel.members,
+                dragSelect = if (mode == Mode.EDIT && tool == DrawTool.SELECT) pick else 0,
+                onDragSelect = { ns, ms, crossing ->
+                    sel = if (selRemove) ModelOps.Sel(sel.nodes - ns, sel.members - ms) else ModelOps.Sel(sel.nodes + ns, sel.members + ms)
+                    status = "${if (crossing) "Crossing" else if (pick == 2) "Lasso" else "Window"}: ${if (selRemove) "removed" else "added"} ${ms.size} members, ${ns.size} nodes · selection ${sel.members.size}M ${sel.nodes.size}N"
+                },
                 annotations = com.structura.app.ui.fem.Annotations(nodeIds = annLevel >= 1, memberIds = annLevel >= 1, sections = annLevel >= 2,
                     dimensions = dims, ucs = true, ucsOrigin = ucs, cad = showCad),
             )
             // caption
             val caption = when (mode) {
                 Mode.MODEL -> if (dims) "Tap a member or node to inspect · tap a dimension value to change it" else "Tap a member or node to inspect"
-                Mode.EDIT -> tool.hint
+                Mode.EDIT -> if (tool == DrawTool.SELECT && pick > 0) (if (pick == 1) "Drag → window (fully inside) · drag ← crossing (touching) · two fingers pan / zoom · drag the cube to orbit" else "Draw a lasso round the members · two fingers pan / zoom · drag the cube to orbit") else tool.hint
                 Mode.LOADS -> if (wallMode) "Tap beams to place a ${wallT} mm wall, ${wallH} m high (DL)" else "Case $loadCase · tap ${if (onMembers) "members for a UDL" else "nodes for a load"}"
                 Mode.ANALYSE -> analysisError ?: shown?.let { (c, r) -> "${view.label} · ${c.name}" + if (view == ResultView.DEFORMED) " · δmax ${fmt1(max(r.maxDisplacement().second, r.maxMemberDeflection()) * 1000)} mm" else "" } ?: "Analysing…"
                 Mode.DESIGN -> if (busy) "Designing…" else rcc?.let { "Line weight = utilisation η · ✘ = fails · tap a member" } ?: (analysisError ?: "Analysing…")
@@ -545,13 +553,15 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             if (!solid) Text(caption, color = InkB, fontSize = 12.sp, maxLines = 2, modifier = Modifier.align(Alignment.TopStart).padding(start = if (mode == Mode.MODEL) 64.dp else 12.dp, top = 8.dp, end = 64.dp)
                 .background(Paper.copy(alpha = 0.85f)).padding(horizontal = 4.dp, vertical = 2.dp))
             // view buttons
-            Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SquareDrop("View", listOf("3D isometric" to false, "Plan XY (top)" to false, "Elevation XZ (front)" to false, "Elevation YZ (side)" to false, "Fit all" to false)) { k ->
-                    when (k) {
-                        0 -> camera.iso(); 1 -> { camera.top(); if (mode == Mode.EDIT) plane = Plane.XY }
-                        2 -> { camera.front(); if (mode == Mode.EDIT) plane = Plane.XZ }; 3 -> { camera.right(); if (mode == Mode.EDIT) plane = Plane.YZ }
-                        else -> camera.fit()
+            Column(Modifier.align(Alignment.TopEnd).padding(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+                if (!solid) {
+                    // interactive UCS / view cube: tap a face for the plan or an elevation, an edge or corner for that view, drag to orbit
+                    com.structura.app.ui.fem.ViewCube(camera, mono = true) { v ->
+                        if (mode == Mode.EDIT) when (v) { "TOP", "BOTTOM" -> plane = Plane.XY; "FRONT", "BACK" -> plane = Plane.XZ; "RIGHT", "LEFT" -> plane = Plane.YZ }
+                        status = if (v == "ISO") "3D view" else "$v view" + if (mode == Mode.EDIT && v != "ISO") " · work plane ${plane.name}" else ""
                     }
+                    Text(com.structura.app.ui.fem.viewName(camera), color = InkB, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.background(Paper.copy(alpha = 0.85f)).padding(horizontal = 4.dp))
                 }
                 Square("⤢") { camera.fit() }
                 SquareDrop("Show", listOfNotNull("Node / member numbers" to (annLevel >= 1), "Section names" to (annLevel >= 2), "Dimension lines" to dims,
@@ -591,6 +601,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         if (tool == DrawTool.SELECT) {
                             Strip {
                                 Text("${sel.members.size}M ${sel.nodes.size}N", color = InkB, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                Drop("Pick", listOf("Tap", "Box: drag → window, ← crossing", "Lasso"), pick) { pick = it }
+                                Drop("Drag", listOf("Adds", "Removes"), if (selRemove) 1 else 0) { selRemove = it == 1 }
                                 Drop("Select", listOf("All", "None", "Invert", "+ Columns", "+ Beams", "+ Braces", "+ Supports", "+ Same level", "+ Similar members")) { k ->
                                     when (k) {
                                         0 -> sel = ModelOps.all(model); 1 -> sel = ModelOps.Sel(); 2 -> sel = ModelOps.invert(model, sel)

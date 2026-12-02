@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -266,7 +267,14 @@ fun FrameView3D(
     legendAt: androidx.compose.ui.unit.DpOffset? = null,
     /** Slab ids to highlight. */
     selectedSlab: Int? = null,
+    /** One-finger drag selects instead of orbiting: 1 = window (drag →) / crossing (drag ←) box, 2 = lasso. */
+    dragSelect: Int = 0,
+    /** Result of a drag selection: nodes and members picked, and whether it was a crossing (touching) selection. */
+    onDragSelect: ((Set<Int>, Set<Int>, Boolean) -> Unit)? = null,
 ) {
+    var selPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    val dragSelState by rememberUpdatedState(dragSelect)
+    val dragCb by rememberUpdatedState(onDragSelect)
     val legendPx = legendAt?.let { with(androidx.compose.ui.platform.LocalDensity.current) { Offset(it.x.toPx(), it.y.toPx()) } }
     legendPos = legendPx
     viewDark = dark && !mono
@@ -304,21 +312,35 @@ fun FrameView3D(
             .onSizeChanged { canvasSize = Size(it.width.toFloat(), it.height.toFloat()) }
             .pointerInput(camera, twoFingerPan) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
                     touchCallback?.invoke()
+                    val path = arrayListOf(down.position)
+                    var multi = false
                     do {
                         val ev = awaitPointerEvent()
                         val fingers = ev.changes.count { it.pressed }
+                        if (fingers >= 2) multi = true
                         val pan = ev.calculatePan(); val z = ev.calculateZoom()
-                        if (fingers >= 2 && twoFingerPan) {
+                        if (dragSelState > 0 && fingers == 1 && !multi) {
+                            ev.changes.firstOrNull { it.pressed }?.let { c -> if ((c.position - path.last()).getDistance() > 4f) { path += c.position; selPath = path.toList() } }
+                            if (path.size > 2) ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (fingers >= 2 && twoFingerPan) {
                             camera.panX += pan.x; camera.panY += pan.y
                         } else if (fingers == 1 || !twoFingerPan) {
                             camera.yaw += pan.x * 0.4f
                             camera.pitch = (camera.pitch + pan.y * 0.4f).coerceIn(-90f, 90f)
                         }
                         if (z != 1f) camera.zoom = (camera.zoom * z).coerceIn(0.3f, 12f)
-                        if (pan != Offset.Zero || z != 1f) ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                        if (dragSelState == 0 || multi) if (pan != Offset.Zero || z != 1f) ev.changes.forEach { if (it.positionChanged()) it.consume() }
                     } while (ev.changes.any { it.pressed })
+                    if (dragSelState > 0 && !multi && path.size > 3 && (path.last() - path.first()).getDistance() > 24f) {
+                        val m = modelState; val wp = wpState
+                        val pj = Projector(m, camera.yaw, camera.pitch, camera.zoom, canvasSize.width, canvasSize.height,
+                            (wp?.let { gridCorners(m, it).toList() } ?: emptyList()) + (if (annState.cad) cadExtent(m) else emptyList()), camera.panX, camera.panY)
+                        val (ns, ms, crossing) = dragPick(m, pj, path, dragSelState)
+                        dragCb?.invoke(ns, ms, crossing)
+                    }
+                    selPath = emptyList()
                 }
             }
             .pointerInput(camera, doubleTapFit) {
@@ -354,6 +376,19 @@ fun FrameView3D(
                 }
             },
     ) {
+        if (selPath.size > 1) Canvas(Modifier.fillMaxSize().zIndex(3f)) {
+            val a = selPath.first(); val b = selPath.last()
+            if (dragSelect == 2) {
+                val path = Path().apply { moveTo(a.x, a.y); selPath.drop(1).forEach { lineTo(it.x, it.y) }; close() }
+                drawPath(path, Color(0x22000000)); drawPath(path, Color.Black, style = Stroke(2.5f))
+            } else {
+                val crossing = b.x < a.x
+                val tl = Offset(minOf(a.x, b.x), minOf(a.y, b.y)); val sz = androidx.compose.ui.geometry.Size(abs(b.x - a.x), abs(b.y - a.y))
+                drawRect(if (crossing) Color(0x2243A047) else Color(0x221565C0), tl, sz)
+                drawRect(if (mono) Color.Black else if (crossing) Color(0xFF2E7D32) else Color(0xFF1565C0), tl, sz,
+                    style = Stroke(2.5f, pathEffect = if (crossing) androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 9f)) else null))
+            }
+        }
         Canvas(Modifier.fillMaxSize()) {
             val pj = Projector(model, camera.yaw, camera.pitch, camera.zoom, size.width, size.height, extras(model), camera.panX, camera.panY)
             val modelSize = pj.modelSize
@@ -774,4 +809,28 @@ private fun DrawScope.annotate(pj: Projector, model: FrameModel, an: Annotations
         if (uy.size > 2) text("ΣY ${String.format(java.util.Locale.US, "%.2f", uy.last() - uy.first())} m", pj.screen(Vec3(xs.max() + 1.8 * off, uy.last(), z0)), bold)
         if (uz.size > 2) text("ΣH ${String.format(java.util.Locale.US, "%.2f", uz.last() - uz.first())} m", pj.screen(Vec3(xs.min() - 1.6 * off, ys.min() - off, uz.last())), bold)
     }
+}
+
+
+/**
+ * Nodes / members picked by a drag: [mode] 1 = box — dragged left→right a WINDOW (members fully inside), right→left a
+ * CROSSING (members touching the box); 2 = lasso (window rule inside the drawn outline).
+ */
+fun dragPick(m: FrameModel, pj: Projector, path: List<Offset>, mode: Int): Triple<Set<Int>, Set<Int>, Boolean> {
+    val a = path.first(); val b = path.last()
+    val crossing = mode == 1 && b.x < a.x
+    val x0 = minOf(a.x, b.x); val x1 = maxOf(a.x, b.x); val y0 = minOf(a.y, b.y); val y1 = maxOf(a.y, b.y)
+    fun inside(p: Offset) = if (mode == 2) pointInPolygon(p, path) else p.x in x0..x1 && p.y in y0..y1
+    val sp = m.nodes.associate { it.id to pj.screen(it.pos) }
+    val nodes = m.nodes.filter { inside(sp.getValue(it.id)) }.map { it.id }.toSet()
+    fun cross(p: Offset, q: Offset, r: Offset, s: Offset): Boolean {
+        fun o(a: Offset, b: Offset, c: Offset) = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        return o(p, q, r) * o(p, q, s) < 0 && o(r, s, p) * o(r, s, q) < 0
+    }
+    val edges = listOf(Offset(x0, y0) to Offset(x1, y0), Offset(x1, y0) to Offset(x1, y1), Offset(x1, y1) to Offset(x0, y1), Offset(x0, y1) to Offset(x0, y0))
+    val members = m.members.filter { mem ->
+        val p = sp[mem.i] ?: return@filter false; val q = sp[mem.j] ?: return@filter false
+        if (crossing) inside(p) || inside(q) || edges.any { (r, s) -> cross(p, q, r, s) } else inside(p) && inside(q)
+    }.map { it.id }.toSet()
+    return Triple(nodes, members, crossing)
 }
