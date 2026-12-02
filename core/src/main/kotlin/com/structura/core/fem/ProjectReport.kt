@@ -19,6 +19,9 @@ object ProjectReport {
         model: FrameModel, results: List<Pair<LoadCombination, FrameResults>>, rcc: List<RccModelDesign.MemberDesign>,
         steel: List<SteelModelCheck.MemberCheck>, footings: List<FoundationDesign.Result>, validation: Validation.Report,
         project: String = model.title, engineer: String = "", slabs: List<SlabSystem.SlabDesign> = emptyList(),
+        steelDet: com.structura.core.steel.SteelDetailing.ModelDetail? = null,
+        arch: com.structura.core.roof.ArchRoof.Result? = null,
+        gutter: com.structura.core.rcc.Gutter.Result? = null,
     ): ReportDoc {
         val base = FemReportDoc.build(model, results, steel, ResultCheck.review(model, results))
         val rb = ReportDoc.Builder("", "")
@@ -68,6 +71,42 @@ object ProjectReport {
                 }, listOf(0.8f, 1.1f, 1f, 0.8f, 0.7f, 1.2f, 1.2f, 0.8f, 0.8f, 0.3f))
             rb.p("Total footing concrete ${f2(footings.sumOf { it.concrete })} m³. Service loads are taken as factored reactions / 1.5; " +
                 "confirm the safe bearing capacity from the soil report and add the weight of backfill over the footing where it is significant.")
+        }
+        if (model.sunshades.isNotEmpty()) {
+            rb.h("Lintels with sunshades (IS 456 Cl. 23.2, 41; SP 34)")
+            rb.table(listOf("Member", "Lintel b × D", "Projection", "Thickness", "Top steel", "Distribution", ""),
+                model.sunshades.toSortedMap().mapNotNull { (id, pj) ->
+                    val mem = model.members.firstOrNull { it.id == id } ?: return@mapNotNull null
+                    val r = com.structura.core.rcc.Sunshade.design(pj * 1000, mem.section.b * 1000, RccModelDesign.fck(mem.material) ?: 25.0)
+                    listOf("M$id", "${f0(mem.section.b * 1000)} × ${f0(mem.section.h * 1000)}", f0(pj * 1000), "${f0(r.tRoot)}/${f0(r.tTip)}",
+                        "φ${f0(r.dia)} @ ${f0(r.spacing)}", "φ${f0(r.distDia)} @ ${f0(r.distSpacing)}", if (r.ok) "✔" else "✘")
+                }, listOf(0.7f, 1f, 0.8f, 0.8f, 1f, 1f, 0.3f))
+        }
+        if (model.arch != null) {
+            val a = model.arch
+            rb.h("Arch roof, gutters and gables")
+            val l = ArchRoofLoads.perEave(a)
+            rb.kv("Roof" to "self-supporting arch, span ${f2(a.span)} m, rise ${f2(a.rise)} m, length ${f2(a.length)} m${if (a.tied) ", tied" else ""}; sheet ${f0(a.profileDepth)} × ${f2(a.sheetT)} mm",
+                "Per eave (kN/m)" to "DL ${f2(l.vDL + l.gDL)}, LL ${f2(l.vLL + l.gLL)}, thrust DL/LL ${f2(l.hDL)}/${f2(l.hLL)}, wind uplift ${f2(l.wUp)}")
+            arch?.let { rb.p("Sheet: η ${f2(it.maxUtil)}, λcr ${if (it.lambdaCr > 1e6) "—" else f2(it.lambdaCr)}, thrust ${f2(it.thrust)} kN/m, service deflection ${f0(it.deflection)} mm (full report from Design ▸ Arch sheet).") }
+            gutter?.let { rb.p(it.summary); rb.steps(it.steps); rb.checks(it.checks) }
+            rb.checks(Godown.gableWall(model))
+        }
+        if (steelDet != null && (steelDet.cleats.isNotEmpty() || steelDet.bases.isNotEmpty())) {
+            rb.h("Steel connections (IS 800:2007, SP 6(1))")
+            rb.table(listOf("Member", "Node", "Connection", ""), steelDet.cleats.map { listOf("M${it.member}", "N${it.node}", it.summary, if (it.checks.none { c -> c.status == Status.FAIL }) "✔" else "✘") } +
+                steelDet.bases.map { listOf("M${it.member}", "N${it.node}", it.summary, if (it.checks.none { c -> c.status == Status.FAIL }) "✔" else "✘") }, listOf(0.6f, 0.6f, 4f, 0.3f))
+            rb.steps(com.structura.core.steel.SteelDetailing.notes)
+        }
+        if (rcc.isNotEmpty()) {
+            rb.h("Detailing rules applied (SP 34, IS 456, IS 13920)")
+            rb.steps(listOf(
+                "Beam bars stop at column faces; continuous through interior joints; at exterior joints 90° bend at the far face inside the column bars, anchorage Ld + 10φ − 8φ (IS 13920 Fig. 2).",
+                "Curtailment SP 34 Fig. 8.15: ≥ ½ bottom bars into supports, rest at 0.1 l / 0.15 l; two top bars through, extra top bars to 0.15 l and 0.25 l (IS 456 Cl. 26.2.3.3–4).",
+                "Beam links first at 50 mm, 2d hinge zones at min(d/4, 8φ, 100), d/2 elsewhere (IS 13920 Cl. 6.3.5); column hoops over lo = max(D, lc/6, 450) at min(Dmin/4, 6φ, 100), through the joint (Cl. 7.4, 9.1).",
+                "Column laps only in the middle half, cranked 1:6; starters on the footing mat with 90° legs; footings founded at the set depth on a 100 mm PCC bed with a pedestal.",
+                "Slabs: bottom bars into the beams, top bars 0.3 l over continuous and 0.1 l over discontinuous edges (SP 34 Sec. 9, Annex D-1.7); 135° hooks max(10φ, 75).",
+            ))
         }
         rb.h("Element checks")
         for (d in rcc.sortedBy { it.member }) { rb.p("M${d.member} — ${d.summary}"); rb.checks(d.checks) }

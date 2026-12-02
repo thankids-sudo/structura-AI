@@ -21,7 +21,7 @@ class GodownSunshadeTest {
     @Test
     fun godownModelLoadsAndScene() {
         val m = Godown.build(Godown.Input(span = 12.0, bays = 4, bay = 5.0, eaves = 6.0))
-        assertEquals(10, m.supports.size)
+        assertEquals(16, m.supports.size)                          // 10 columns + 2 × 3 gable wind posts @ 3 m
         val a = m.arch!!
         assertEquals(2.4, a.rise, 1e-9)
         val eaves = ArchRoofLoads.eaves(m, a)
@@ -35,7 +35,7 @@ class GodownSunshadeTest {
         val res = FrameSolver.analyseAll(loaded, LoadCombination.forModel(loaded.loadCases))
         val rcc = RccModelDesign.design(loaded, res)
         val f = RccModelDesign.designFootings(loaded, res)
-        assertEquals(10, f.size)
+        assertEquals(16, f.size)
         val sc = ModelScenes.build(m, rcc, f)
         assertTrue(sc.stages.any { it.startsWith("Arch roof") })
         // footings are founded 1.5 m below the support node, with a pedestal and PCC bed
@@ -88,3 +88,31 @@ class GodownSheetGutterTest {
         assertTrue(sc.items.filterIsInstance<Scene3D.Solid>().count { it.mat == Scene3D.Mat.MASONRY } > 20)
     }
 }
+
+class GodownGableReportTest {
+    @Test
+    fun gablePostsWallAndReport() {
+        val m = Godown.build(Godown.Input(span = 12.0, bays = 4, bay = 5.0, eaves = 6.0))
+        val wl = m.memberLoads.filter { it.case == LoadCase.WL && it.dir == LoadDir.GLOBAL_Y }
+        assertEquals(6, wl.size)
+        val pd = Godown.gablePressure(m.arch!!)
+        assertEquals(1.0 * pd * 3.0, wl.maxOf { it.w }, 1e-9)        // windward, tributary 12/4 = 3 m
+        val g = Godown.gableWall(m)
+        val panel = g.first { it.item == "Gable panel flexure" }
+        // M = p s²/12 with s = 3 m; σ = M/(t²/6)
+        val sigma = pd * 9 / 12 * 1e6 / (1000 * 230.0 * 230 / 6)
+        assertTrue(panel.value.contains(String.format(java.util.Locale.US, "%.3f", sigma)))
+        assertEquals(com.structura.core.rcc.Status.PASS, panel.status)
+        val loaded = SlabSystem.withSlabLoads(m)
+        val res = FrameSolver.analyseAll(loaded, LoadCombination.forModel(loaded.loadCases))
+        val rcc = RccModelDesign.design(loaded, res)
+        val st = com.structura.core.steel.SteelModelCheck.check(loaded, res)
+        val f = RccModelDesign.designFootings(loaded, res)
+        val v = Validation.run(loaded, res, rcc, st, f, emptyList())
+        val gut = com.structura.core.rcc.Gutter.forArch(m.arch!!, 450.0)
+        val doc = ProjectReport.build(loaded, res, rcc, st, f, v, gutter = gut)
+        val text = doc.blocks.filterIsInstance<com.structura.core.report.ReportDoc.Block.Heading>().map { it.text }
+        assertTrue(text.any { it.startsWith("Arch roof") } && text.any { it.startsWith("Detailing rules") })
+    }
+}
+

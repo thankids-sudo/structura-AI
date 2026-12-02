@@ -87,6 +87,8 @@ object Godown {
         val riseRatio: Double = 5.0, val tied: Boolean = false, val walls: Boolean = true,
         val column: Pair<Double, Double> = 0.3 to 0.45, val gutterBeam: Pair<Double, Double> = 0.45 to 0.6,
         val fck: Double = 25.0, val sbc: Double = 200.0,
+        /** RCC wind posts in the gable walls at ≤ [postSpacing] m, fixed at the base, tied to the gable beam at the eaves. */
+        val gablePosts: Boolean = true, val postSpacing: Double = 3.5, val post: Pair<Double, Double> = 0.23 to 0.3,
     )
 
     fun build(inp: Input): FrameModel {
@@ -107,9 +109,25 @@ object Godown {
             members += Member(id++, nid(i, j, 1), nid(i, j + 1, 1), mat, gb)                        // gutter beam
             val pid = id++; members += Member(pid, nid(i, j, 0), nid(i, j + 1, 0), mat, pb); roles[pid] = MemberRole.PLINTH_BEAM; plinth += pid
         }
+        val nPosts = if (inp.gablePosts) kotlin.math.ceil(inp.span / inp.postSpacing - 1e-9).toInt() - 1 else 0
+        val postSec = Section.rect(inp.post.first, inp.post.second)
+        val posts = HashSet<Int>()
+        var nextNode = nodes.maxOf { it.id } + 1
         for (j in listOf(0, ys.size - 1)) {
-            members += Member(id++, nid(0, j, 1), nid(1, j, 1), mat, gb)                            // gable tie beam at eaves
-            val pid = id++; members += Member(pid, nid(0, j, 0), nid(1, j, 0), mat, pb); roles[pid] = MemberRole.PLINTH_BEAM; plinth += pid
+            // gable tie beam and plinth beam, split at the wind posts
+            val top = ArrayList<Int>(); val bot = ArrayList<Int>()
+            top += nid(0, j, 1); bot += nid(0, j, 0)
+            for (k in 1..nPosts) {
+                val x = inp.span * k / (nPosts + 1)
+                val nb = nextNode++; val nt = nextNode++
+                nodes += Node(nb, x, ys[j], 0.0); nodes += Node(nt, x, ys[j], inp.eaves)
+                supports += Support.fixed(nb)
+                val pid = id++; members += Member(pid, nb, nt, mat, postSec); posts += pid
+                top += nt; bot += nb
+            }
+            top += nid(1, j, 1); bot += nid(1, j, 0)
+            for (k in 0 until top.size - 1) members += Member(id++, top[k], top[k + 1], mat, gb)   // gable tie beam at eaves
+            for (k in 0 until bot.size - 1) { val pid = id++; members += Member(pid, bot[k], bot[k + 1], mat, pb); roles[pid] = MemberRole.PLINTH_BEAM; plinth += pid }
         }
         val rise = inp.span / inp.riseRatio
         var m = FrameModel(nodes, members, supports, title = "Godown ${fmt(inp.span)} × ${fmt(inp.bays * inp.bay)} m, arch roof",
@@ -117,7 +135,47 @@ object Godown {
             arch = ArchSpec(0.0, inp.span, 0.0, inp.bays * inp.bay, inp.eaves + inp.gutterBeam.second / 2, rise, spanAlongX = true, tied = inp.tied,
                 gutterW = (inp.gutterBeam.first - 0.2).coerceAtLeast(0.15)))
         if (inp.walls) m = ModelOps.addWallLoad(m, plinth, 0.23, inp.eaves - 0.45 - inp.gutterBeam.second / 2)
+        // wind along the length on the gable walls, carried by the wind posts (windward Cpe +0.8 − Cpi −0.2; leeward −0.5 − (+0.2))
+        if (posts.isNotEmpty()) {
+            val pd = gablePressure(m.arch!!)
+            val trib = inp.span / (nPosts + 1)
+            m = m.copy(memberLoads = m.memberLoads + posts.map { pid ->
+                val atStart = m.node(m.members.first { it.id == pid }.i).y < 1e-6
+                MemberLoad(pid, LoadDir.GLOBAL_Y, (if (atStart) 1.0 else 0.7) * pd * trib, LoadCase.WL)
+            })
+        }
         return m
+    }
+
+    /** Design wind pressure on the gable walls at eaves height (IS 875-3 Cl. 7.2, Kd·Ka·Kc = 0.81), kN/m². */
+    fun gablePressure(a: ArchSpec): Double {
+        val vz = a.vb * LateralLoads.k2(a.z, a.terrain)
+        return 0.81 * 0.6 * vz * vz / 1000
+    }
+
+    /**
+     * 230 mm brick gable panel spanning horizontally between wind posts: M = p·s²/12 (continuous), σ = M/Z ≤ 0.14 MPa
+     * flexural tension parallel to the bed joints, mortar M1 or richer (IS 1905 Cl. 5.4.2); net p = 1.0·pd (Cpe +0.8, Cpi −0.2).
+     */
+    fun gableWall(m: FrameModel, t: Double = 0.23): List<com.structura.core.rcc.DesignCheck> {
+        val a = m.arch ?: return emptyList()
+        val posts = m.members.filter { mem ->
+            val p = m.node(mem.i).pos; val q = m.node(mem.j).pos
+            abs(p.x - q.x) < 1e-6 && abs(p.y - q.y) < 1e-6 && (if (a.spanAlongX) abs(p.y - a.y0) < 0.05 || abs(p.y - a.y1) < 0.05 else abs(p.x - a.x0) < 0.05 || abs(p.x - a.x1) < 0.05)
+        }
+        val xs = posts.map { if (a.spanAlongX) m.node(it.i).x else m.node(it.i).y }.distinct().sorted()
+        val gap = xs.zipWithNext().maxOfOrNull { (u, v) -> v - u } ?: a.span
+        val pd = gablePressure(a); val p = 1.0 * pd
+        val mm = p * gap * gap / 12
+        val sigma = mm * 1e6 / (1000 * (t * 1000) * (t * 1000) / 6)
+        val htop = a.rise
+        return listOf(
+            com.structura.core.rcc.DesignCheck("Gable wind pressure", "pd ${fmt(pd)} kN/m² at ${fmt(a.z)} m, net 1.0·pd", "IS 875-3 Cl. 7.2, Table 5 walls", com.structura.core.rcc.Status.INFO, "IS 875-3"),
+            com.structura.core.rcc.DesignCheck("Gable panel flexure", "s = ${fmt(gap)} m, M = ${fmt(mm)} kN·m/m, σ = ${String.format(java.util.Locale.US, "%.3f", sigma)} MPa",
+                "≤ 0.14 MPa (tension ∥ bed joints, M1 mortar)", if (sigma <= 0.14) com.structura.core.rcc.Status.PASS else com.structura.core.rcc.Status.FAIL, "IS 1905 Cl. 5.4.2"),
+            com.structura.core.rcc.DesignCheck("Gable above the eaves", "arched tympanum up to ${fmt(htop)} m", "RCC band 230 × 150 along the arch with 4-10 φ, tied to the posts",
+                com.structura.core.rcc.Status.INFO, "IS 4326 Cl. 8.4 practice"),
+        )
     }
 
     /** Arch roof over an existing model: the shorter plan side is the span, springing on the top-level beams. */
@@ -133,5 +191,5 @@ object Godown {
         return ArchSpec(x0, x1, y0, y1, zTop + beamH / 2, span / riseRatio, alongX, tied)
     }
 
-    private fun fmt(v: Double) = String.format(java.util.Locale.US, "%.1f", v)
+    private fun fmt(v: Double) = String.format(java.util.Locale.US, "%.2f", v)
 }

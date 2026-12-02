@@ -310,8 +310,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     val sd = com.structura.core.fem.SlabSystem.design(model)
                     val lm = com.structura.core.fem.SlabSystem.withSlabLoads(model)
                     val v = Validation.run(lm, res, r, st, f, sd)
+                    val det = steelDet ?: runCatching { com.structura.core.steel.SteelDetailing.forModel(model, st) }.getOrNull()
+                    val ar = archRes ?: model.arch?.let { runCatching { com.structura.core.fem.ArchRoofLoads.sheet(it) }.getOrNull() }
                     com.structura.core.fem.ProjectReport.build(lm, res, r, st, f, v,
-                        com.structura.app.project.ProjectStore.current?.name ?: model.title, com.structura.app.project.ProjectStore.current?.engineer ?: "", sd)
+                        com.structura.app.project.ProjectStore.current?.name ?: model.title, com.structura.app.project.ProjectStore.current?.engineer ?: "", sd,
+                        steelDet = det, arch = ar, gutter = gutterRes?.first)
                 }
                 com.structura.app.report.PdfExport.share(context, doc)
                 status = "Report ready — ${doc.blocks.size} sections"
@@ -1053,6 +1056,7 @@ private fun GodownDialog(onDismiss: () -> Unit, onApply: (com.structura.core.fem
     val sbcs = listOf(100.0, 150.0, 200.0, 250.0, 300.0); var sb by remember { mutableStateOf(2) }
     var tied by remember { mutableStateOf(false) }
     var walls by remember { mutableStateOf(true) }
+    var posts by remember { mutableStateOf(true) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Godown — self-supporting arch roof") },
@@ -1067,13 +1071,14 @@ private fun GodownDialog(onDismiss: () -> Unit, onApply: (com.structura.core.fem
                 Drop("SBC", sbcs.map { "${fmt0(it)} kN/m²" }, sb) { sb = it }
                 Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(tied, { tied = it }); Text("  tie rods at the springing (no thrust on the gutters)", fontSize = 13.sp) }
                 Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(walls, { walls = it }); Text("  230 mm masonry walls on plinth beams", fontSize = 13.sp) }
+                Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(posts, { posts = it }); Text("  RCC wind posts in the gables (≤ 3.5 m, gable wind IS 875-3)", fontSize = 13.sp) }
                 Text("RCC columns on both long sides, 450 × 600 gutter beams at the eaves with a 300 × 250 gutter channel, gable tie beams, plinth beams, isolated footings 1.5 m deep. " +
                     "The arch (IS 875-2 curved-roof live load, two-hinged thrust wL²/8h) rests on the gutters; check the sheet itself in Roof ▸ Arch roof.", color = Grey, fontSize = 12.sp)
             }
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = {
             onApply(com.structura.core.fem.Godown.Input(span = spans[span], bays = bayN[nb], bay = bays[bay], eaves = eaves[ev], riseRatio = rises[rr], tied = tied, walls = walls,
-                column = cols[cs], sbc = sbcs[sb]))
+                column = cols[cs], sbc = sbcs[sb], gablePosts = posts))
         }) { Text("Build godown") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
