@@ -98,6 +98,7 @@ object ProjectReport {
             for (st in model.stairs) {
                 val r = runCatching { com.structura.core.rcc.Staircase.design(st) }.getOrNull() ?: continue
                 rb.p(r.summary); rb.steps(r.steps); rb.checks(r.checks)
+                rb.steps(StairLoads.supports(model, st).map { s -> "Support (${s.label}): ${s.member?.let { "M$it" } ?: "no beam found — provide a beam / wall and add the load"} · DL ${f2(s.dl)}, LL ${f2(s.ll)} kN/m" })
                 if (drawings) com.structura.core.report.DrawingFigure.all(com.structura.core.drawing.StairDetailer.detail(r)).forEach { rb.fig(it) }
             }
         }

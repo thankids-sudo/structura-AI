@@ -65,3 +65,19 @@ class StairWallDrawingTest {
         }
     }
 }
+
+class StairLoadsTest {
+    @Test
+    fun reactionsGoToTheBeams() {
+        val m0 = Benchmarks.building()
+        val st = StairSpec(1, 0.0, 0.2, 3.2, 3.2, StairType.STRAIGHT, width = 1.2, riser = 160.0, tread = 263.0)   // going 19 × 263 = 5.0 m: beams at x = 0 and x = 5
+        val m = m0.copy(stairs = listOf(st))
+        val sup = StairLoads.supports(m, st)
+        assertTrue(sup.all { it.member != null })
+        val r = com.structura.core.rcc.Staircase.design(st)
+        val len = 4.0                                                          // beams along y span 4 m
+        assertEquals(r.reactionDL * 1.2 / len, sup[0].dl, 1e-9)
+        val loaded = SlabSystem.withSlabLoads(m)
+        assertEquals(4, loaded.memberLoads.size - m.memberLoads.size)
+    }
+}

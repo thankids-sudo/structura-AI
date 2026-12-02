@@ -440,7 +440,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 val st = com.structura.core.fem.StairSpec(com.structura.core.rcc.Staircase.nextId(model), p.x, p.y, p.z, tpl.height, tpl.stairType, tpl.stairW,
                     tpl.riser, tpl.tread, tpl.alongX, if (tpl.ll < 3.0) 3.0 else tpl.ll, 1.0, tpl.fck)
                 val r = runCatching { com.structura.core.rcc.Staircase.design(st) }.getOrNull()
-                commit(model.copy(stairs = model.stairs + st), r?.summary ?: "Staircase S${st.id} added")
+                val m2 = model.copy(stairs = model.stairs + st)
+                val sup = com.structura.core.fem.StairLoads.supports(m2, st)
+                commit(m2, (r?.summary ?: "Staircase S${st.id} added") + " · loads to " +
+                    sup.joinToString(", ") { x -> "${x.label}: ${x.member?.let { "M$it" } ?: "no beam"}" })
             }
             Place.TWO_POINT -> {
                 val p = point ?: run { status = "Tap the grid"; return }

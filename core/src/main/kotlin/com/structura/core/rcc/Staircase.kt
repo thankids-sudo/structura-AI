@@ -23,7 +23,11 @@ object Staircase {
         val spec: StairSpec, val nFlight: Int, val risersPerFlight: Int, val riser: Double, val going: Double, val span: Double, val t: Double, val d: Double,
         val wu: Double, val mu: Double, val dia: Double, val spacing: Double, val distDia: Double, val distSpacing: Double, val reaction: Double,
         val checks: List<DesignCheck>, val steps: List<String>,
+        /** Characteristic dead and imposed loads on plan, kN/m². */ val gk: Double = 0.0, val qk: Double = 0.0,
     ) {
+        /** Characteristic support reactions per metre width of flight, kN/m. */
+        val reactionDL get() = gk * span / 2
+        val reactionLL get() = qk * span / 2
         val ok get() = checks.none { it.status == Status.FAIL }
         val summary get() = "${spec.type.label} S${spec.id}: ${nFlight} × ${risersPerFlight} risers of ${f0(riser)} / tread ${f0(spec.tread)}, span ${f2(span)} m, waist ${f0(t)} mm, " +
             "φ${f0(dia)} @ ${f0(spacing)} main, φ${f0(distDia)} @ ${f0(distSpacing)} dist. · ${if (ok) "✔" else "✘"}"
@@ -77,7 +81,7 @@ object Staircase {
             steps += "Mu = wu·L²/8 = ${f2(mu)} kN·m/m → φ${f0(dia)} @ ${f0(sp)} c/c bottom; distribution φ8 @ ${f0(dsp)}; reaction ${f2(vu / 1.5)} kN/m (service) on the supporting beams"
             steps += "SP 34: bottom bars continuous through the kinks into the landings; top bars φ${f0(dia)} @ ${f0(2 * sp)} at the kinks and supports extending 0.3 L = ${f0(300 * span)} mm"
             checks += cs
-            res = Result(s, nFlight, perFlight, r, going, span, t, d, wu, mu, dia, sp, 8.0, dsp, vu / 1.5, checks, steps)
+            res = Result(s, nFlight, perFlight, r, going, span, t, d, wu, mu, dia, sp, 8.0, dsp, vu / 1.5, checks, steps, waist + stepsW + s.finish, s.live)
             break
         }
         return res
