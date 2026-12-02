@@ -93,7 +93,7 @@ class GodownGableReportTest {
     @Test
     fun gablePostsWallAndReport() {
         val m = Godown.build(Godown.Input(span = 12.0, bays = 4, bay = 5.0, eaves = 6.0))
-        val wl = m.memberLoads.filter { it.case == LoadCase.WL && it.dir == LoadDir.GLOBAL_Y }
+        val wl = m.memberLoads.filter { it.case == LoadCase.WY && it.dir == LoadDir.GLOBAL_Y }
         assertEquals(6, wl.size)
         val pd = Godown.gablePressure(m.arch!!)
         assertEquals(1.0 * pd * 3.0, wl.maxOf { it.w }, 1e-9)        // windward, tributary 12/4 = 3 m
@@ -116,3 +116,23 @@ class GodownGableReportTest {
     }
 }
 
+
+class LateralApplyTest {
+    @Test
+    fun windDirectionsAndUplift() {
+        val m = Benchmarks.building()
+        val wx = LateralApply.wind(m, 44.0, 2, 1.2, 0).model
+        val wy = LateralApply.wind(wx, 44.0, 2, 1.2, 1).model
+        assertTrue(LoadCase.WL in wy.loadCases && LoadCase.WY in wy.loadCases)
+        val combos = LoadCombination.forModel(wy.loadCases)
+        assertEquals(1 + 12, combos.size)                                    // 1.5(DL+LL) + 6 per direction
+        assertTrue(combos.none { (it.factors[LoadCase.WL] ?: 0.0) != 0.0 && (it.factors[LoadCase.WY] ?: 0.0) != 0.0 })
+        val s = LateralApply.seismic(m, 0.16, com.structura.core.fem.Seismic.Soil.II, 1.0, 5.0).model
+        assertTrue(LoadCase.EX in s.loadCases && LoadCase.EY in s.loadCases)
+        assertEquals(0, LateralApply.remove(wy).nodalLoads.count { it.case == LoadCase.WL || it.case == LoadCase.WY })
+        // godown: uplift WU appears in every wind combination with a positive factor
+        val g = SlabSystem.withSlabLoads(Godown.build(Godown.Input()))
+        val gc = LoadCombination.forModel(g.loadCases).filter { c -> c.factors.keys.any { it == LoadCase.WL || it == LoadCase.WY } }
+        assertTrue(gc.isNotEmpty() && gc.all { (it.factors[LoadCase.WU] ?: 0.0) > 0 })
+    }
+}

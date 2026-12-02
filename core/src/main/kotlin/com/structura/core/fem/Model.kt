@@ -279,6 +279,10 @@ object LoadCase {
     /** Seismic X / Y (IS 1893 static) — combined by the 100 % + 30 % rule, Cl. 6.3.4.1. */
     const val EX = "EX"
     const val EY = "EY"    // interactive loads applied on screen
+    /** Wind along global Y (IS 875-3); WL is wind along X. Both reversed (±) in the combinations. */
+    const val WY = "WY"
+    /** Wind uplift / suction on roofs — acts with every wind combination, never reversed. */
+    const val WU = "WU"
 }
 
 /** Concentrated load at a node in global axes: Fx, Fy, Fz (kN), Mx, My, Mz (kN·m). */
@@ -377,12 +381,36 @@ data class LoadCombination(val name: String, val factors: Map<String, Double>, v
         /** Combinations for a model: IS 1893 100 %/30 % set when EX/EY cases exist, plus wind (WL) combinations when WL exists. */
         fun forModel(cases: Set<String>): List<LoadCombination> {
             val seismic = LoadCase.EX in cases || LoadCase.EY in cases
-            val wind = LoadCase.WL in cases
+            val wind = LoadCase.WL in cases || LoadCase.WY in cases || LoadCase.WU in cases
             return when {
-                seismic && wind -> seismic100_30() + isLimitState(true).drop(1)
+                seismic && wind -> seismic100_30() + windSet(cases)
                 seismic -> seismic100_30()
-                else -> isLimitState(wind)
+                wind -> isLimitState(false) + windSet(cases)
+                else -> isLimitState(false)
             }
+        }
+
+        /**
+         * IS 875-5 wind combinations for each wind direction present (WL = along X, WY = along Y), reversed ±;
+         * roof uplift WU added with the same (positive) factor in every wind combination.
+         */
+        fun windSet(cases: Set<String>): List<LoadCombination> {
+            val dirs = listOf(LoadCase.WL, LoadCase.WY).filter { it in cases }.ifEmpty { listOf(LoadCase.WL) }
+            val up = LoadCase.WU in cases
+            val out = ArrayList<LoadCombination>()
+            for (d in dirs) for ((f, sg) in listOf(1.2 to "+", 1.2 to "−", 1.5 to "+", 1.5 to "−", 0.9 to "+", 0.9 to "−")) {
+                val sign = if (sg == "+") 1.0 else -1.0
+                val u = if (up) "+WU" else ""
+                val fac = HashMap<String, Double>()
+                when (f) {
+                    1.2 -> { fac[LoadCase.DL] = 1.2; fac[LoadCase.LL] = 1.2; fac[d] = 1.2 * sign; if (up) fac[LoadCase.WU] = 1.2 }
+                    1.5 -> { fac[LoadCase.DL] = 1.5; fac[d] = 1.5 * sign; if (up) fac[LoadCase.WU] = 1.5 }
+                    else -> { fac[LoadCase.DL] = 0.9; fac[d] = 1.5 * sign; if (up) fac[LoadCase.WU] = 1.5 }
+                }
+                val name = when (f) { 1.2 -> "1.2(DL+LL$sg$d$u)"; 1.5 -> "1.5(DL$sg$d$u)"; else -> "0.9DL${sg}1.5$d${if (up) "+1.5WU" else ""}" }
+                out += LoadCombination(name, fac)
+            }
+            return out
         }
 
         /** Single load cases × 1.0 (service level, for deflection). */

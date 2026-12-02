@@ -153,3 +153,32 @@ object LateralLoads {
         return Result(vb, storeys, loads, steps)
     }
 }
+
+/** Applying lateral load sets to a model from the main space (replaces the previous set of the same cases). */
+object LateralApply {
+    data class Applied(val model: FrameModel, val message: String, val steps: List<String>)
+
+    fun seismic(model: FrameModel, z: Double, soil: Seismic.Soil, importance: Double, r: Double, eccentricity: Double = 0.05): Applied {
+        val pp = Seismic.Params(z = z, importance = importance, r = r, soil = soil)
+        val ex = LateralLoads.seismicStatic(model, pp, 0, case = LoadCase.EX, eccentricity = eccentricity)
+        val ey = LateralLoads.seismicStatic(model, pp, 1, case = LoadCase.EY, eccentricity = eccentricity)
+        val kept = model.nodalLoads.filter { it.case != LoadCase.EX && it.case != LoadCase.EY }
+        return Applied(model.copy(nodalLoads = kept + ex.loads + ey.loads),
+            "IS 1893 static: EX ${String.format(java.util.Locale.US, "%.1f", ex.baseShear)} kN, EY ${String.format(java.util.Locale.US, "%.1f", ey.baseShear)} kN; 100 % + 30 % combinations (Cl. 6.3.4.1)",
+            ex.steps + ey.steps.takeLast(1))
+    }
+
+    /** Storey wind forces along X (case WL) or Y (case WY). */
+    fun wind(model: FrameModel, vb: Double, terrain: Int, cf: Double, axis: Int): Applied {
+        val res = LateralLoads.wind(model, LateralLoads.WindParams(vb = vb, terrain = terrain, cf = cf), axis)
+        val case = if (axis == 0) LoadCase.WL else LoadCase.WY
+        val kept = model.nodalLoads.filter { it.case != case }
+        return Applied(model.copy(nodalLoads = kept + res.loads.map { it.copy(case = case) }),
+            "IS 875-3 wind along ${"XY"[axis]}: ${String.format(java.util.Locale.US, "%.1f", res.baseShear)} kN (case $case, ± in the combinations)", res.steps)
+    }
+
+    fun remove(model: FrameModel): FrameModel {
+        val lat = setOf(LoadCase.EX, LoadCase.EY, LoadCase.WL, LoadCase.WY)
+        return model.copy(nodalLoads = model.nodalLoads.filter { it.case !in lat })
+    }
+}

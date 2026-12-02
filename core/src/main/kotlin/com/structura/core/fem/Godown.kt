@@ -71,7 +71,7 @@ object ArchRoofLoads {
                 MemberLoad(mem.id, LoadDir.GLOBAL_Z, -(l.vLL + l.gLL), LoadCase.LL),
                 if (l.hDL > 0) MemberLoad(mem.id, hz, out * l.hDL, LoadCase.DL) else null,
                 if (l.hLL > 0) MemberLoad(mem.id, hz, out * l.hLL, LoadCase.LL) else null,
-                MemberLoad(mem.id, LoadDir.GLOBAL_Z, l.wUp, LoadCase.WL),                         // wind uplift on the sheet
+                MemberLoad(mem.id, LoadDir.GLOBAL_Z, l.wUp, LoadCase.WU),                         // wind uplift on the sheet (never reversed)
             )
         }
     }
@@ -122,7 +122,7 @@ object Godown {
                 val nb = nextNode++; val nt = nextNode++
                 nodes += Node(nb, x, ys[j], 0.0); nodes += Node(nt, x, ys[j], inp.eaves)
                 supports += Support.fixed(nb)
-                val pid = id++; members += Member(pid, nb, nt, mat, postSec); posts += pid
+                val pid = id++; members += Member(pid, nb, nt, mat, postSec, betaDeg = 90.0); posts += pid   // depth along the wind (Y)
                 top += nt; bot += nb
             }
             top += nid(1, j, 1); bot += nid(1, j, 0)
@@ -141,7 +141,18 @@ object Godown {
             val trib = inp.span / (nPosts + 1)
             m = m.copy(memberLoads = m.memberLoads + posts.map { pid ->
                 val atStart = m.node(m.members.first { it.id == pid }.i).y < 1e-6
-                MemberLoad(pid, LoadDir.GLOBAL_Y, (if (atStart) 1.0 else 0.7) * pd * trib, LoadCase.WL)
+                MemberLoad(pid, LoadDir.GLOBAL_Y, (if (atStart) 1.0 else 0.7) * pd * trib, LoadCase.WY)
+            })
+        }
+        // wind across the span (along X) on the long walls, carried by the columns: windward Cpe +0.7 − Cpi −0.2 = 0.9,
+        // leeward Cpe −0.25 − Cpi +0.2 = −0.45 (IS 875-3 Table 5, h/w ≤ ½); both push along +X
+        run {
+            val pd = gablePressure(m.arch!!)
+            val cols = m.members.filter { mem -> val p = m.node(mem.i).pos; val q = m.node(mem.j).pos; abs(p.x - q.x) < 1e-6 && abs(p.y - q.y) < 1e-6 && (abs(p.x) < 1e-6 || abs(p.x - inp.span) < 1e-6) }
+            m = m.copy(memberLoads = m.memberLoads + cols.map { c ->
+                val y = m.node(c.i).y
+                val trib = (if (y < 1e-6 || y > inp.bays * inp.bay - 1e-6) 0.5 else 1.0) * inp.bay
+                MemberLoad(c.id, LoadDir.GLOBAL_X, (if (m.node(c.i).x < 1e-6) 0.9 else 0.45) * pd * trib, LoadCase.WL)
             })
         }
         return m

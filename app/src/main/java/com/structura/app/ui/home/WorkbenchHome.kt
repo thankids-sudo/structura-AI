@@ -183,6 +183,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var sheet by remember { mutableStateOf<Phase?>(null) }
     var menu by remember { mutableStateOf(false) }
     var godownDlg by remember { mutableStateOf(false) }
+    var lateralDlg by remember { mutableStateOf<Int?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf(true) }
@@ -639,6 +640,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                 onMembers = k != 1; wallMode = k == 2 }
                             val cases = listOf(LoadCase.DL, LoadCase.LL, LoadCase.WL)
                             Drop("Case", listOf("DL dead", "LL live", "WL wind"), cases.indexOf(loadCase).takeIf { it >= 0 }) { loadCase = cases[it] }
+                            Drop("Lateral", listOf("Seismic EX + EY (IS 1893)…", "Wind along X (IS 875-3)…", "Wind along Y (IS 875-3)…", "Remove seismic / storey wind")) { k ->
+                                if (k == 3) commit(com.structura.core.fem.LateralApply.remove(model), "Seismic and storey wind loads removed") else lateralDlg = k }
                             NumberBox(loadVal) { loadVal = it }
                             Text(if (onMembers) (if (Units.imperial) "kip/ft" else "kN/m") else (if (Units.imperial) "kip" else "kN"), color = Grey, fontSize = 11.sp)
                         }
@@ -773,6 +776,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                 val roles = com.structura.core.fem.MemberRole.entries
                                 Drop("Role", roles.map { it.label }, roles.indexOf(model.roles[im.id] ?: com.structura.core.fem.MemberRole.AUTO)) { k ->
                                     commit(ModelOps.setRole(model, setOf(im.id), roles[k]).let { if (roles[k] != com.structura.core.fem.MemberRole.LINTEL) it.copy(sunshades = it.sunshades - im.id) else it }, "M${im.id}: ${roles[k].label}") }
+                                val betas = listOf(0.0, 90.0)
+                                Drop("Section β", listOf("0°", "90° (rotate)"), betas.indexOf(im.betaDeg).takeIf { it >= 0 }) { k ->
+                                    commit(model.copy(members = model.members.map { if (it.id == im.id) it.copy(betaDeg = betas[k]) else it }), "M${im.id}: section rotated to β = ${betas[k].toInt()}°") }
                                 if (im.id in ModelOps.beams(model)) {
                                     val pjs = listOf(0.0, 0.45, 0.6, 0.75, 0.9, 1.2)
                                     val cur = model.sunshades[im.id] ?: 0.0
@@ -927,6 +933,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    lateralDlg?.let { kind -> LateralDialog(kind, onDismiss = { lateralDlg = null }) { fn ->
+        runCatching { fn(model) }.onSuccess { a -> commit(a.model, a.message) }.onFailure { status = "Lateral: ${it.message}" }
+        lateralDlg = null
+    } }
     if (godownDlg) GodownDialog(onDismiss = { godownDlg = false }) { inp ->
         runCatching { commit(com.structura.core.fem.Godown.build(inp), "Godown ${fmt1(inp.span)} × ${fmt1(inp.bays * inp.bay)} m: ${inp.bays + 1} frames, arch roof rise ${fmt2(inp.span / inp.riseRatio)} m on gutter beams") }
             .onFailure { status = "Godown: ${it.message}" }
@@ -1066,6 +1076,45 @@ private fun SlabDialog(model: FrameModel, sel: ModelOps.Sel, editing: com.struct
             else if (bays.isEmpty()) onDismiss()
             else onApply(S.addSlabs(model, bays, tt, l, fi, fc), "${bays.size} slab(s) added, D ${fmt0(tt * 1000)} mm, LL ${fmt2(l)} kN/m²")
         }) { Text(if (editing != null) "Apply" else "Add slabs") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Seismic (kind 0) or wind along X / Y (kind 1 / 2) parameters as drop-downs. */
+@Composable
+private fun LateralDialog(kind: Int, onDismiss: () -> Unit, onApply: ((com.structura.core.fem.FrameModel) -> com.structura.core.fem.LateralApply.Applied) -> Unit) {
+    val zones = listOf("II (0.10)" to 0.10, "III (0.16)" to 0.16, "IV (0.24)" to 0.24, "V (0.36)" to 0.36); var zone by remember { mutableStateOf(1) }
+    val soils = com.structura.core.fem.Seismic.Soil.entries; var soil by remember { mutableStateOf(1) }
+    val imps = listOf(1.0, 1.2, 1.5); var imp by remember { mutableStateOf(0) }
+    val rs = listOf("3 — OMRF" to 3.0, "4 — masonry infilled / IMRF" to 4.0, "5 — SMRF" to 5.0); var r by remember { mutableStateOf(2) }
+    val eccs = listOf(0.0, 0.05, -0.05); var ecc by remember { mutableStateOf(1) }
+    val vbs = listOf(33.0, 39.0, 44.0, 47.0, 50.0, 55.0); var vb by remember { mutableStateOf(2) }
+    var terrain by remember { mutableStateOf(1) }
+    val cfs = listOf(1.0, 1.2, 1.3, 1.4); var cf by remember { mutableStateOf(1) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (kind == 0) "Seismic — IS 1893 (Part 1) static" else "Wind along ${if (kind == 1) "X" else "Y"} — IS 875 (Part 3)") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (kind == 0) {
+                    Drop("Zone", zones.map { it.first }, zone) { zone = it }
+                    Drop("Soil", soils.map { it.label }, soil) { soil = it }
+                    Drop("Importance I", imps.map { "$it" }, imp) { imp = it }
+                    Drop("Response reduction R", rs.map { it.first }, r) { r = it }
+                    Drop("Accidental eccentricity", listOf("none", "+5 %", "−5 %"), ecc) { ecc = it }
+                    Text("VB = Ah·W with W = DL + 0.25 LL (Table 10), Ta = 0.075 h^0.75; EX and EY combined 100 % + 30 % (Cl. 6.3.4.1). Junagadh is zone III.", color = Grey, fontSize = 12.sp)
+                } else {
+                    Drop("Basic wind speed Vb", vbs.map { "${it.toInt()} m/s" }, vb) { vb = it }
+                    Drop("Terrain category", (1..4).map { "$it" }, terrain) { terrain = it }
+                    Drop("Force coefficient Cf", cfs.map { "$it" }, cf) { cf = it }
+                    Text("Storey forces F = Cf·pd·B·h with pd = max(Kd·Ka·Kc, 0.7)·0.6Vz² (Cl. 7.2, 7.4.2), reversed ± in the combinations. Junagadh Vb = 44 m/s (Annex A).", color = Grey, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            if (kind == 0) onApply { m -> com.structura.core.fem.LateralApply.seismic(m, zones[zone].second, soils[soil], imps[imp], rs[r].second, eccs[ecc]) }
+            else onApply { m -> com.structura.core.fem.LateralApply.wind(m, vbs[vb], terrain + 1, cfs[cf], kind - 1) }
+        }) { Text("Apply") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
