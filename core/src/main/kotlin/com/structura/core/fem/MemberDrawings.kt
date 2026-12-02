@@ -27,13 +27,26 @@ object MemberDrawings {
     }
 
     fun column(rd: RccModelDesign.MemberDesign, mem: Member, beamDepth: Double): Drawing? {
-        if (rd.circular || rd.nb < 2) return null
         val fc = RccModelDesign.fck(mem.material) ?: 25.0
+        if (rd.circular) return com.structura.core.drawing.CircularColumnDetailer.detail(mem.section.h * 1000, rd.nCirc, rd.colDia, rd.tiePitch,
+            max(300.0, rd.span * 1000 - beamDepth), fc, beamDepth, rd.checks.map { "${it.item}: ${it.value} (${it.clause}) ${it.status}" })
+        if (rd.nb < 2) return null
         val inp = com.structura.core.rcc.ColumnInput(rd.b, rd.d, 40.0, rd.colDia, rd.nb, rd.nd, 8.0, fc, 500.0, max(rd.pu, 1.0), rd.mux, rd.muy, rd.span * 1000)
         return ColumnDetailer.detail(inp, com.structura.core.rcc.ColumnDesigner.design(inp), beamDepth)
     }
 
     fun footing(model: FrameModel, fd: FoundationDesign.Result): Drawing {
+        if (fd.type != FootingType.PAD) {
+            val nodes = listOfNotNull(fd.node, fd.partner)
+            val ang = Math.toRadians(fd.angle)
+            val cols = nodes.map { n ->
+                val nd = model.node(n)
+                val col = model.members.firstOrNull { (it.i == n || it.j == n) && abs3(model, it) }
+                val u = if (fd.type == FootingType.COMBINED) ((nd.x - fd.cx) * kotlin.math.cos(ang) + (nd.y - fd.cy) * kotlin.math.sin(ang)) * 1000 else 0.0
+                com.structura.core.drawing.FoundationDetailer.Col(u, (col?.section?.h ?: 0.45) * 1000, (col?.section?.b ?: 0.3) * 1000)
+            }
+            return com.structura.core.drawing.FoundationDetailer.detail(fd, cols, (model.footings[fd.node]?.depthBelow ?: 1.5) * 1000)
+        }
         val col = model.members.firstOrNull { (it.i == fd.node || it.j == fd.node) && abs3(model, it) }
             ?: model.members.firstOrNull { it.i == fd.node || it.j == fd.node }
         val inp = com.structura.core.rcc.FootingInput(fd.pu / 1.5, fd.pu, (col?.section?.b ?: 0.3) * 1000, (col?.section?.h ?: 0.45) * 1000,

@@ -327,7 +327,15 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         runCatching {
             val fc = RccModelDesign.fck(mem.material) ?: 25.0
             if (rd.kind == "Column" || rd.kind == "Raking") {
-                if (rd.circular) { status = "Circular column: detail drawing not available yet — see the 3D tab"; return }
+                if (rd.circular) {
+                    val top = if (model.node(mem.i).z > model.node(mem.j).z) mem.i else mem.j
+                    val bd = model.members.filter { (it.i == top || it.j == top) && it.id != mem.id }.maxOfOrNull { it.section.h * 1000 } ?: 450.0
+                    com.structura.core.fem.MemberDrawings.column(rd, mem, bd)?.let { d ->
+                        inlineDwg = d to { com.structura.core.report.ReportDoc(d.title, "IS 456 Cl. 26.5.3, 39 · IS 13920 · SP 34",
+                            listOf(com.structura.core.report.ReportDoc.Block.Checks(rd.checks)) + com.structura.core.report.DrawingFigure.all(d) +
+                                listOf(com.structura.core.report.ReportDoc.Block.Steps(com.structura.core.report.DrawingFigure.notes(d)))) }; dwgFit++ }
+                    return
+                }
                 val inp = com.structura.core.rcc.ColumnInput(rd.b, rd.d, 40.0, rd.colDia, rd.nb, rd.nd, 8.0, fc, 500.0, max(rd.pu, 1.0), rd.mux, rd.muy, rd.span * 1000)
                 DesignSession.columnInput = inp; DesignSession.columnResult = com.structura.core.rcc.ColumnDesigner.design(inp); DesignSession.drawingKind = "column"
             } else {
@@ -345,6 +353,15 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }.onFailure { status = "Detail: ${it.message}" }
     }
     fun openFootingDetail(fd: com.structura.core.rcc.FoundationDesign.Result) {
+        if (fd.type != com.structura.core.fem.FootingType.PAD) {
+            runCatching {
+                val d = com.structura.core.fem.MemberDrawings.footing(model, fd)
+                inlineDwg = d to { com.structura.core.report.ReportDoc(d.title, "IS 456 Cl. 34 · SP 34",
+                    listOf(com.structura.core.report.ReportDoc.Block.Steps(fd.steps), com.structura.core.report.ReportDoc.Block.Checks(fd.checks)) +
+                        com.structura.core.report.DrawingFigure.all(d)) }; dwgFit++
+            }.onFailure { status = "Footing detail: ${it.message}" }
+            return
+        }
         runCatching {
             val col = model.members.firstOrNull { (it.i == fd.node || it.j == fd.node) }
             val inp = com.structura.core.rcc.FootingInput(fd.pu / 1.5, fd.pu, (col?.section?.b ?: 0.3) * 1000, (col?.section?.h ?: 0.45) * 1000,
