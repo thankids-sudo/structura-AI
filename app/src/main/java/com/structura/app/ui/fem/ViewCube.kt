@@ -44,7 +44,7 @@ import kotlin.math.sqrt
  * [onView] reports the named view ("TOP", "FRONT", "RIGHT"… or "ISO") so editors can switch their work plane.
  */
 @Composable
-fun ViewCube(camera: Camera, modifier: Modifier = Modifier, size: Dp = 92.dp, mono: Boolean = true, onView: (String) -> Unit = {}) {
+fun ViewCube(camera: Camera, modifier: Modifier = Modifier, cubeSize: Dp = 92.dp, mono: Boolean = true, onView: (String) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val onViewState by rememberUpdatedState(onView)
     var hover by remember { mutableStateOf<String?>(null) }
@@ -88,7 +88,7 @@ fun ViewCube(camera: Camera, modifier: Modifier = Modifier, size: Dp = 92.dp, mo
     }
 
     Canvas(
-        modifier.size(size)
+        modifier.size(cubeSize)
             .pointerInput(camera) {
                 detectDragGestures { ch, drag -> ch.consume(); camera.yaw += drag.x * 0.6f; camera.pitch = (camera.pitch + drag.y * 0.6f).coerceIn(-90f, 90f) }
             }
