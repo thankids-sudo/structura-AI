@@ -274,7 +274,10 @@ fun FrameView3D(
     dragSelect: Int = 0,
     /** Result of a drag selection: nodes and members picked, and whether it was a crossing (touching) selection. */
     onDragSelect: ((Set<Int>, Set<Int>, Boolean) -> Unit)? = null,
+    /** Long press: what was hit and where (screen px), for a context menu. */
+    onLongPress: ((TapInfo, Offset) -> Unit)? = null,
 ) {
+    val longCb by rememberUpdatedState(onLongPress)
     var selPath by remember { mutableStateOf<List<Offset>>(emptyList()) }
     val dragSelState by rememberUpdatedState(dragSelect)
     val dragCb by rememberUpdatedState(onDragSelect)
@@ -347,7 +350,18 @@ fun FrameView3D(
                 }
             }
             .pointerInput(camera, doubleTapFit) {
-                detectTapGestures(onDoubleTap = if (doubleTapFit) ({ camera.fit() }) else null) { tap ->
+                detectTapGestures(onDoubleTap = if (doubleTapFit) ({ camera.fit() }) else null, onLongPress = lp@{ pos ->
+                    val cb = longCb ?: return@lp
+                    val m = modelState; val wp = wpState
+                    val pj = Projector(m, camera.yaw, camera.pitch, camera.zoom, canvasSize.width, canvasSize.height,
+                        (wp?.let { gridCorners(m, it).toList() } ?: emptyList()) + (if (annState.cad) cadExtent(m) else emptyList()), camera.panX, camera.panY)
+                    val hit = m.nodes.minByOrNull { (pj.screen(it.pos) - pos).getDistance() }?.takeIf { (pj.screen(it.pos) - pos).getDistance() < 48f }?.id
+                    val mh = if (hit != null) null else m.members.map { mem -> mem.id to segmentDistance(pos, pj.screen(m.node(mem.i).pos), pj.screen(m.node(mem.j).pos)) }
+                        .filter { it.second < 34f }.minByOrNull { it.second }?.first
+                    val sh = if (hit != null || mh != null) null else m.slabs.firstOrNull { sl -> sl.nodes.all { id -> m.nodes.any { it.id == id } } &&
+                        pointInPolygon(pos, sl.nodes.map { pj.screen(m.node(it).pos) }) }?.id
+                    cb(TapInfo(hit, mh, null, null, slab = sh), pos)
+                }) { tap ->
                     val m = modelState
                     val wp = wpState
                     val pj = Projector(m, camera.yaw, camera.pitch, camera.zoom, canvasSize.width, canvasSize.height,

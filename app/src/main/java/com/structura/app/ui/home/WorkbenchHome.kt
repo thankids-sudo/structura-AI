@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -185,6 +186,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var godownDlg by remember { mutableStateOf(false) }
     val solidCam = remember { com.structura.app.ui.viz.SceneCamera() }
     var editMem by remember { mutableStateOf<Int?>(null) }
+    /** Long-press context menu: what was hit and where. */
+    var ctx by remember { mutableStateOf<Pair<TapInfo, androidx.compose.ui.geometry.Offset>?>(null) }
+    var findDlg by remember { mutableStateOf(false) }
     /** Selection pick: 0 tap, 1 window / crossing box, 2 lasso; selRemove = drag removes from the selection. */
     var pick by remember { mutableStateOf(1) }
     var selRemove by remember { mutableStateOf(false) }
@@ -560,6 +564,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 Text((com.structura.app.project.ProjectStore.current?.name ?: model.title) + "  ▾", color = InkB, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
                 Text("${model.members.size} members · ${model.nodes.size} nodes · ${model.supports.size} supports · ${model.loadCases.joinToString(" ")}", color = Grey, fontSize = 11.sp, maxLines = 1)
             }
+            Pill("↶", false) { undo.lastOrNull()?.let { prev -> redo = redo + model; undo = undo.dropLast(1); setModel(prev, "Undo") } ?: run { status = "Nothing to undo" } }
+            Spacer(Modifier.width(4.dp))
+            Pill("↷", false) { redo.lastOrNull()?.let { nx -> undo = undo + model; redo = redo.dropLast(1); setModel(nx, "Redo") } ?: run { status = "Nothing to redo" } }
+            Spacer(Modifier.width(4.dp))
             Pill(if (busy) "…" else "Report", true) { if (!busy) report() }
             Spacer(Modifier.width(6.dp))
             Pill(if (Units.imperial) "ft·kip" else "m·kN", false) { Units.set(context, !Units.imperial) }
@@ -567,6 +575,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             Box {
                 Pill("⋯", false) { menu = true }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("Find member / node…") }, { menu = false; findDlg = true })
                     DropdownMenuItem({ Text("Projects") }, { menu = false; onOpen(Routes.PROJECTS) })
                     DropdownMenuItem({ Text("Full report — analysis, all members, footings (PDF)") }, { menu = false; report() })
                     DropdownMenuItem({ Text("Import LaserPlan survey / STAAD .std / DXF / .json") }, { menu = false; importer.launch("*/*") })
@@ -618,6 +627,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 doubleTapFit = mode != Mode.EDIT && mode != Mode.LOADS, onTouch = { hint = false },
                 workPlane = if (mode == Mode.EDIT) WorkPlane(plane, wpOff, snap, visible = true) else null,
                 onTap = { onTap(it) },
+                onLongPress = { t, p -> ctx = t to p },
                 selectedNode = inspN, selectedMember = inspM, pendingNode = pending,
                 selectedNodes = sel.nodes, selectedMembers = sel.members,
                 dragSelect = if (mode == Mode.EDIT && tool == DrawTool.SELECT) pick else 0,
@@ -805,6 +815,65 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         gutterRes?.let { (g, bd) -> Pill("Gutter ${if (g.ok) "✔" else "✘"} ›", false) {
                             inlineDwg = com.structura.core.drawing.GutterDetailer.detail(g, bd) to { com.structura.core.rcc.MemberReports.gutter(g, bd) }; dwgFit++ } }
                     }
+                }
+            }
+            // ---------------- long-press context menu
+            ctx?.let { (t, p) ->
+                Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(p.x.toInt(), p.y.toInt()) }) {
+                    DropdownMenu(true, { ctx = null }) {
+                        val mid = t.member; val nid = t.node; val sid = t.slab
+                        fun go(f: () -> Unit) = { ctx = null; f() }
+                        when {
+                            mid != null -> {
+                                val mem = model.members.firstOrNull { it.id == mid }
+                                Text("  M$mid · ${mem?.section?.name ?: ""} · ${(model.roles[mid] ?: com.structura.core.fem.MemberRole.AUTO).label}", color = Grey, fontSize = 12.sp)
+                                DropdownMenuItem({ Text("✎ Edit size, grade, role, releases") }, go { editMem = mid })
+                                DropdownMenuItem({ Text("Inspect (forces, design, 3D)") }, go { inspM = mid; inspN = null; inspTab = if (rcc != null) 2 else 0 })
+                                DropdownMenuItem({ Text("Detail drawing (SP 34)") }, go {
+                                    val rd = rcc?.firstOrNull { it.member == mid }
+                                    if (rd != null && mem != null) openDetail(rd, mem) else { status = "Designing…"; runDesign() } })
+                                DropdownMenuItem({ Text("Select") }, go { mode = Mode.EDIT; tool = DrawTool.SELECT; sel = sel.copy(members = sel.members + mid) })
+                                DropdownMenuItem({ Text("Select all similar") }, go { mode = Mode.EDIT; tool = DrawTool.SELECT; sel = sel.copy(members = sel.members + mid + ModelOps.similar(model, mid)) })
+                                DropdownMenuItem({ Text("Add UDL here (${loadCase})") }, go { mode = Mode.LOADS; onMembers = true; wallMode = false; status = "Tap M$mid again to add ${fmt1(num(loadVal))} kN/m" })
+                                DropdownMenuItem({ Text("Split at mid-point") }, go { val (m2, n2) = ModelEditor.splitMember(model, mid); commit(m2, "M$mid split at N$n2") })
+                                DropdownMenuItem({ Text("Delete") }, go { commit(ModelOps.delete(model, ModelOps.Sel(members = setOf(mid))), "M$mid deleted") })
+                            }
+                            nid != null -> {
+                                Text("  N$nid · ${model.supports.firstOrNull { it.node == nid }?.let { "support" } ?: "free node"}", color = Grey, fontSize = 12.sp)
+                                DropdownMenuItem({ Text("Inspect (support, footing)") }, go { inspN = nid; inspM = null; inspTab = 0 })
+                                ModelEditor.SupportType.entries.forEach { st -> DropdownMenuItem({ Text("Support: ${st.name.lowercase().replace('_', ' ')}") }, go {
+                                    commit(ModelEditor.setSupport(model, nid, st), "N$nid: ${st.name.lowercase()}") }) }
+                                footings.firstOrNull { it.node == nid || it.partner == nid }?.let { fd -> DropdownMenuItem({ Text("Footing detail drawing") }, go { openFootingDetail(fd) }) }
+                                DropdownMenuItem({ Text("Select") }, go { mode = Mode.EDIT; tool = DrawTool.SELECT; sel = sel.copy(nodes = sel.nodes + nid) })
+                                DropdownMenuItem({ Text("Delete node and its members") }, go { commit(ModelOps.delete(model, ModelOps.Sel(nodes = setOf(nid))), "N$nid deleted") })
+                            }
+                            sid != null -> {
+                                DropdownMenuItem({ Text("Inspect slab S$sid") }, go { inspS = sid; inspM = null; inspN = null; if (rcc == null) runDesign() })
+                            }
+                            else -> {
+                                DropdownMenuItem({ Text("Fit view") }, go { camera.fit() })
+                                DropdownMenuItem({ Text("Plan (top)") }, go { camera.top() })
+                                DropdownMenuItem({ Text("Front elevation") }, go { camera.front() })
+                                DropdownMenuItem({ Text("Place an element…") }, go { elemDlg = tpl.kind })
+                                DropdownMenuItem({ Text("Find member / node…") }, go { findDlg = true })
+                            }
+                        }
+                    }
+                }
+            }
+            // ---------------- next-step guide
+            if (inlineDwg == null && !solid) {
+                val next: Pair<String, () -> Unit>? = when {
+                    model.members.isEmpty() -> "Start: place an element ▸" to { mode = Mode.EDIT; elemDlg = Elem.COLUMN_RECT }
+                    model.memberLoads.isEmpty() && model.nodalLoads.isEmpty() && model.slabs.isEmpty() && model.arch == null -> "Next: add loads ▸" to { mode = Mode.LOADS }
+                    results == null -> "Next: analyse ▸" to { mode = Mode.ANALYSE }
+                    rcc == null -> "Next: design all members ▸" to { mode = Mode.DESIGN; runDesign() }
+                    (validation?.errors ?: 0) > 0 -> "Fix ${validation?.errors} failure(s) — validation list ▸" to { showValidation = true }
+                    else -> "Done ✔ — full report ▸" to { report() }
+                }
+                next?.let { (label, act) ->
+                    Box(Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(18.dp)).background(InkB).clickable(role = Role.Button) { act() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)) { Text(label, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
             // ---------------- detail drawing in the same window (over the 3D space)
@@ -1051,6 +1120,20 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    if (findDlg) FindDialog(onDismiss = { findDlg = false }) { q ->
+        findDlg = false
+        val k = q.trim().uppercase()
+        val n = k.drop(1).toIntOrNull()
+        when {
+            k.startsWith("M") && n != null && model.members.any { it.id == n } -> { inspM = n; inspN = null; inspTab = if (rcc != null) 2 else 0; sel = ModelOps.Sel(members = setOf(n)); status = "M$n" }
+            k.startsWith("N") && n != null && model.nodes.any { it.id == n } -> { inspN = n; inspM = null; sel = ModelOps.Sel(nodes = setOf(n)); status = "N$n" }
+            else -> {
+                val hits = model.members.filter { it.section.name.uppercase().contains(k) || (model.roles[it.id]?.label?.uppercase()?.contains(k) == true) }.map { it.id }.toSet()
+                if (hits.isNotEmpty()) { mode = Mode.EDIT; tool = DrawTool.SELECT; sel = ModelOps.Sel(members = hits); status = "${hits.size} member(s) match \"$q\" — selected" }
+                else status = "Nothing matches \"$q\" (try M12, N5, ISMB 300, 300x450, Lintel)"
+            }
+        }
+    }
     editMem?.let { id -> model.members.firstOrNull { it.id == id }?.let { mem ->
         MemberEditDialog(mem, model.roles[id] ?: com.structura.core.fem.MemberRole.AUTO, onDismiss = { editMem = null }) { m2, role ->
             commit(ModelOps.setRole(model.copy(members = model.members.map { if (it.id == id) m2 else it }), setOf(id), role), "M$id: ${m2.section.name}, ${role.label}")
@@ -1851,6 +1934,25 @@ private fun MemberEditDialog(m0: com.structura.core.fem.Member, role0: com.struc
             val mat = if (steel) m0.material else com.structura.core.fem.Material.concrete(grades[g])
             onApply(m0.copy(section = section, material = mat, betaDeg = beta, hingeI = rel and 1 != 0, hingeJ = rel and 2 != 0), role)
         }) { Text("Apply") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+/** Quick find: M12 / N5 opens the inspector, any other text selects members by section name or role. */
+@Composable
+private fun FindDialog(onDismiss: () -> Unit, onFind: (String) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Find") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedTextField(q, { q = it }, label = { Text("M12, N5, ISMB 300, 300x450, Lintel …") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("A member or node number opens its inspector; other text selects all members whose section or role matches.", color = Grey, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onFind(q) }, enabled = q.isNotBlank()) { Text("Find") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
