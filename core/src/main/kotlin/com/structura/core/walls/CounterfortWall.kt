@@ -33,7 +33,10 @@ object CounterfortWall {
         val fck: Double = 25.0, val fy: Double = 500.0, val cover: Double = 50.0, val bar: Double = 16.0,
     )
 
-    class Result(val b: Double, val checks: List<DesignCheck>, val report: ReportDoc, val scene: com.structura.core.viz.Scene3D? = null)
+    class Result(val b: Double, val checks: List<DesignCheck>, val report: ReportDoc, val scene: com.structura.core.viz.Scene3D? = null,
+                 val toe: Double = 0.0, val base: Double = 0.0, val stem: Double = 0.0) {
+        val ok get() = checks.none { it.status == com.structura.core.rcc.Status.FAIL }
+    }
 
     fun design(input: Input): Result {
         val h = input.height
@@ -141,7 +144,7 @@ object CounterfortWall {
         ))
         val scene = com.structura.core.viz.WallScenes.counterfort(h, s.b, s.t, d, inp.stem, l, inp.counterfort, ka, inp.gammaSoil, inp.surcharge, s.qmax, s.qmin,
             inp.cover, inp.bar, spacings["Stem at counterforts (base strip)"] ?: 0.2, spacings["Heel at counterforts"] ?: 0.2, spacings["Toe (cantilever)"] ?: 0.2, nCf)
-        return Result(s.b, checks, rb.build(), scene)
+        return Result(s.b, checks, rb.build(), scene, s.t, d, inp.stem)
     }
 
     private fun section(s: RetainingWall.Stability, tb: Double, d: Double, h: Double): ReportDoc.Block.Figure {

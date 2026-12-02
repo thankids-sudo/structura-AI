@@ -450,6 +450,8 @@ data class FrameModel(
     val sunshades: Map<Int, Double> = emptyMap(),
     /** Self-supporting arch roof resting on the gutter beams at the eaves (godown / shed), see [ArchSpec]. */
     val arch: ArchSpec? = null,
+    /** RCC retaining walls placed in the main space (designed per metre run, see [RetainingWallSpec]). */
+    val walls: List<RetainingWallSpec> = emptyList(),
 ) {
     /** Load cases present in this model (DL is always present when self-weight is on). */
     val loadCases: Set<String>
@@ -480,6 +482,7 @@ data class FrameModel(
 /** Design role of a member — decides the design routine and the extra code checks. */
 enum class MemberRole(val label: String) {
     AUTO("Auto"), BEAM("Beam"), COLUMN("Column"), PLINTH_BEAM("Plinth beam"), GROUND_BEAM("Ground / tie beam"), LINTEL("Lintel"),
+    CANTILEVER("Cantilever beam"), SIMPLE_BEAM("Simply supported beam"), CONTINUOUS_BEAM("Continuous beam"), T_BEAM("T-beam (slab flange)"),
 }
 
 /** Footing types available at a support. */
@@ -518,6 +521,20 @@ data class ArchSpec(
 ) {
     val span get() = if (spanAlongX) x1 - x0 else y1 - y0
     val length get() = if (spanAlongX) y1 - y0 else x1 - x0
+}
+
+enum class WallType(val label: String) { CANTILEVER("Cantilever retaining wall"), COUNTERFORT("Counterfort retaining wall") }
+
+/**
+ * Retaining wall along the line ([x0],[y0]) → ([x1],[y1]) with the top of the stem at [z]; the retained earth is on the
+ * LEFT of the line direction. [height] = top of stem to underside of base, m; soil γ, φ, surcharge, SBC, μ; M[fck].
+ */
+data class RetainingWallSpec(
+    val id: Int, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val z: Double, val type: WallType = WallType.CANTILEVER,
+    val height: Double = 4.0, val gamma: Double = 18.0, val phi: Double = 30.0, val surcharge: Double = 10.0, val sbc: Double = 150.0,
+    val mu: Double = 0.5, val fck: Double = 25.0, val spacing: Double = 3.0,
+) {
+    val length get() = kotlin.math.hypot(x1 - x0, y1 - y0)
 }
 
 data class SlabSpec(val id: Int, val nodes: List<Int>, val t: Double = 0.125, val live: Double = 2.0, val finishes: Double = 1.0, val fck: Double = 25.0)

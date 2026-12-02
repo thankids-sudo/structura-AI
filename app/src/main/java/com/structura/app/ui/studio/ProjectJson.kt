@@ -61,6 +61,9 @@ object ProjectJson {
         }))
         o.put("roles", JSONObject().apply { m.roles.forEach { (k, v) -> put(k.toString(), v.name) } })
         o.put("sunshades", JSONObject().apply { m.sunshades.forEach { (k, v) -> put(k.toString(), v) } })
+        o.put("walls", org.json.JSONArray().apply { m.walls.forEach { w -> put(JSONObject().put("id", w.id).put("x0", w.x0).put("y0", w.y0).put("x1", w.x1).put("y1", w.y1)
+            .put("z", w.z).put("type", w.type.name).put("h", w.height).put("g", w.gamma).put("phi", w.phi).put("q", w.surcharge).put("sbc", w.sbc).put("mu", w.mu)
+            .put("fck", w.fck).put("s", w.spacing)) } })
         m.arch?.let { a -> o.put("arch", JSONObject().put("x0", a.x0).put("x1", a.x1).put("y0", a.y0).put("y1", a.y1).put("z", a.z).put("rise", a.rise)
             .put("alongX", a.spanAlongX).put("tied", a.tied).put("gw", a.gutterW).put("gd", a.gutterD).put("pd", a.profileDepth).put("t", a.sheetT)) }
         o.put("footings", JSONObject().apply { m.footings.forEach { (k, f) ->
@@ -110,6 +113,10 @@ object ProjectJson {
                     (0 until ps.length()).map { q -> ps.getJSONArray(q).let { v -> Vec3(v.getDouble(0), v.getDouble(1), v.getDouble(2)) } },
                     e.optString("l", "0"), e.optBoolean("c"), e.optDouble("r", 0.0), e.optDouble("a0", 0.0), e.optDouble("a1", 0.0), e.optString("t", ""), e.optDouble("h", 0.15))
             }.getOrNull() } } ?: emptyList(),
+            walls = o.optJSONArray("walls")?.let { a -> (0 until a.length()).mapNotNull { k -> runCatching { val w = a.getJSONObject(k)
+                com.structura.core.fem.RetainingWallSpec(w.getInt("id"), w.getDouble("x0"), w.getDouble("y0"), w.getDouble("x1"), w.getDouble("y1"), w.getDouble("z"),
+                    com.structura.core.fem.WallType.valueOf(w.optString("type", "CANTILEVER")), w.optDouble("h", 4.0), w.optDouble("g", 18.0), w.optDouble("phi", 30.0),
+                    w.optDouble("q", 10.0), w.optDouble("sbc", 150.0), w.optDouble("mu", 0.5), w.optDouble("fck", 25.0), w.optDouble("s", 3.0)) }.getOrNull() } } ?: emptyList(),
             sunshades = o.optJSONObject("sunshades")?.let { r -> r.keys().asSequence().mapNotNull { k -> runCatching { k.toInt() to r.getDouble(k) }.getOrNull() }.toMap() } ?: emptyMap(),
             arch = o.optJSONObject("arch")?.let { a -> runCatching { com.structura.core.fem.ArchSpec(a.getDouble("x0"), a.getDouble("x1"), a.getDouble("y0"), a.getDouble("y1"),
                 a.getDouble("z"), a.getDouble("rise"), a.getBoolean("alongX"), a.optBoolean("tied"), a.optDouble("gw", 0.3), a.optDouble("gd", 0.25), a.optDouble("pd", 60.0), a.optDouble("t", 1.0)) }.getOrNull() },

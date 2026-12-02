@@ -83,6 +83,14 @@ object ProjectReport {
                         "φ${f0(r.dia)} @ ${f0(r.spacing)}", "φ${f0(r.distDia)} @ ${f0(r.distSpacing)}", if (r.ok) "✔" else "✘")
                 }, listOf(0.7f, 1f, 0.8f, 0.8f, 1f, 1f, 0.3f))
         }
+        if (model.walls.isNotEmpty()) {
+            rb.h("Retaining walls (IS 456 Cl. 20, 38, 40)")
+            for (w in model.walls) {
+                val d = runCatching { RetainingWalls.design(w) }.getOrNull() ?: continue
+                rb.p(d.summary)
+                rb.checks(d.checks)
+            }
+        }
         if (model.arch != null) {
             val a = model.arch
             rb.h("Arch roof, gutters and gables")

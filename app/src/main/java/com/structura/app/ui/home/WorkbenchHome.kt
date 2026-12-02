@@ -241,6 +241,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var op by remember { mutableStateOf<EditOp?>(null) }
     var opSel by remember { mutableStateOf(ModelOps.Sel()) }
     var pending by remember { mutableStateOf<Int?>(null) }
+    /** Element palette: the template being placed, its dialog, and the first point of a two-point element (retaining wall). */
+    var tpl by remember { mutableStateOf(ElemTpl(Elem.SIMPLE_BEAM)) }
+    var elemDlg by remember { mutableStateOf<Elem?>(null) }
+    var pendingPt by remember { mutableStateOf<Vec3?>(null) }
     var plane by remember { mutableStateOf(Plane.XZ) }
     var snap by remember { mutableStateOf(1.0) }
     var undo by remember { mutableStateOf(listOf<FrameModel>()) }
@@ -376,6 +380,75 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }.onFailure { status = "Footing detail: ${it.message}" }
     }
 
+    /** Places the element template [tpl] from a tap in the Edit space. */
+    fun placeElement(t: TapInfo) {
+        val E = ModelEditor
+        val k = tpl.kind
+        val point = t.node?.let { model.node(it).pos } ?: t.planePoint?.let { cadSnap(it) }
+        when (k.place) {
+            Place.LINE, Place.CHAIN -> {
+                var m = model
+                val target = t.node ?: point?.let { p -> E.addNode(m, p).also { m = it.first }.second }
+                if (target == null) { status = "Tap a node or the grid"; return }
+                val p0 = pending
+                when {
+                    p0 == null -> { if (m !== model) commit(m, "Start N$target"); pending = target; status = "${k.label}: start N$target — tap the end" }
+                    p0 == target -> { pending = null; status = "${k.label} finished" }
+                    else -> {
+                        val (m2, mid) = E.addMember(m, p0, target, tpl.material(), tpl.section())
+                        if (mid == null) { status = "Member already exists"; pending = if (k.place == Place.CHAIN) target else null; return }
+                        var m3 = k.role?.let { ModelOps.setRole(m2, setOf(mid), it) } ?: m2
+                        if (k == Elem.SIMPLE_BEAM) m3 = m3.copy(members = m3.members.map { if (it.id == mid) it.copy(hingeI = true, hingeJ = true) else it })
+                        if (k == Elem.LINTEL && tpl.proj > 0) m3 = ModelOps.setSunshade(m3, setOf(mid), tpl.proj)
+                        commit(m3, "${k.label} M$mid: N$p0 → N$target · ${tpl.describe()}")
+                        pending = if (k.place == Place.CHAIN) target else null
+                    }
+                }
+            }
+            Place.COLUMN -> {
+                val p = point ?: run { status = "Tap a node or the grid"; return }
+                val up = p.z - tpl.height < (model.nodes.minOfOrNull { it.z } ?: 0.0) - 1e-6 || model.nodes.isEmpty()
+                val other = Vec3(p.x, p.y, if (up) p.z + tpl.height else p.z - tpl.height)
+                var (m, a) = E.addNode(model, p)
+                val r = E.addNode(m, other); m = r.first; val bnode = r.second
+                val (m2, mid) = E.addMember(m, if (up) a else bnode, if (up) bnode else a, tpl.material(), tpl.section())
+                var m3 = mid?.let { ModelOps.setRole(m2, setOf(it), com.structura.core.fem.MemberRole.COLUMN) } ?: m2
+                val bottom = if (up) a else bnode
+                if (m3.node(bottom).z <= (m3.nodes.minOf { it.z }) + 1e-6 && m3.supports.none { it.node == bottom })
+                    m3 = ModelOps.setFootings(E.setSupport(m3, bottom, ModelEditor.SupportType.FIXED), setOf(bottom), com.structura.core.fem.FootingSpec(tpl.footing, tpl.sbc, depthBelow = tpl.df))
+                commit(m3, if (mid != null) "${k.label} M$mid ${tpl.describe()}, ${fmt2(tpl.height)} m ${if (up) "up" else "down"}" else "Column already exists")
+            }
+            Place.NODE -> {
+                val id = t.node ?: run { status = "Tap a column base node"; return }
+                var m = model
+                if (m.supports.none { it.node == id }) m = E.setSupport(m, id, ModelEditor.SupportType.FIXED)
+                commit(ModelOps.setFootings(m, setOf(id), com.structura.core.fem.FootingSpec(tpl.footing, tpl.sbc, depthBelow = tpl.df)), "N$id: ${tpl.describe()}")
+            }
+            Place.MEMBER -> {
+                val id = t.member ?: run { status = "Tap a beam"; return }
+                commit(ModelOps.setSunshade(model, setOf(id), tpl.proj), "M$id: lintel + sunshade ${fmt0(tpl.proj * 1000)} mm")
+            }
+            Place.BAY -> {
+                val p = point ?: run { status = "Tap inside a bay (plan view)"; return }
+                val bay = com.structura.core.fem.SlabSystem.bays(model, p.z).firstOrNull { b -> p.x in b.x0..b.x1 && p.y in b.y0..b.y1 }
+                    ?: com.structura.core.fem.SlabSystem.bays(model, model.nodes.filter { kotlin.math.abs(it.z - p.z) < 0.6 }.maxOfOrNull { it.z } ?: p.z).firstOrNull { b -> p.x in b.x0..b.x1 && p.y in b.y0..b.y1 }
+                    ?: run { status = "No closed bay of beams there — tap inside four beams at a floor level"; return }
+                commit(com.structura.core.fem.SlabSystem.addSlabs(model, listOf(bay), tpl.slabT, tpl.ll, tpl.ff, tpl.fck), "Slab ${fmt0(tpl.slabT * 1000)} mm on bay ${fmt2(bay.lx)} × ${fmt2(bay.ly)} m")
+            }
+            Place.TWO_POINT -> {
+                val p = point ?: run { status = "Tap the grid"; return }
+                val p0 = pendingPt
+                if (p0 == null) { pendingPt = p; status = "${k.label}: tap the end of the wall (retained earth on the left)"; return }
+                val w = com.structura.core.fem.RetainingWallSpec(com.structura.core.fem.RetainingWalls.nextId(model), p0.x, p0.y, p.x, p.y, p0.z,
+                    if (k == Elem.RW_COUNTERFORT) com.structura.core.fem.WallType.COUNTERFORT else com.structura.core.fem.WallType.CANTILEVER,
+                    tpl.wallH, tpl.gamma, tpl.phi, tpl.q, tpl.sbc, 0.5, tpl.fck, tpl.spacing)
+                pendingPt = null
+                val d = runCatching { com.structura.core.fem.RetainingWalls.design(w) }.getOrNull()
+                commit(model.copy(walls = model.walls + w), d?.summary ?: "Wall W${w.id} added")
+            }
+        }
+    }
+
     fun onEditTap(t: TapInfo) {
         val E = ModelEditor
         val proto = model.members.lastOrNull()
@@ -405,6 +478,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     }
                 }
             }
+            DrawTool.ELEMENT -> placeElement(t)
             DrawTool.SPLIT -> t.member?.let { id -> val (m, nid) = E.splitMember(model, id); commit(m, "M$id split at N$nid") }
             DrawTool.FIX, DrawTool.PIN -> t.node?.let { id ->
                 val want = if (tool == DrawTool.FIX) ModelEditor.SupportType.FIXED else ModelEditor.SupportType.PINNED
@@ -597,7 +671,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         Pill("PDF", false) { report() }
                     }
                     Mode.EDIT -> {
-                        Strip { DrawTool.entries.filter { it != DrawTool.LOAD && it != DrawTool.UDL }.forEach { t -> Pill(t.label, tool == t) { tool = t; pending = null } } }
+                        Strip {
+                            Drop("Element", Elem.entries.map { it.label }, if (tool == DrawTool.ELEMENT) Elem.entries.indexOf(tpl.kind) else null) { k -> elemDlg = Elem.entries[k] }
+                            if (tool == DrawTool.ELEMENT) Pill("✎ ${tpl.describe()}", true) { elemDlg = tpl.kind }
+                            DrawTool.entries.filter { it != DrawTool.LOAD && it != DrawTool.UDL && it != DrawTool.ELEMENT }.forEach { t -> Pill(t.label, tool == t) { tool = t; pending = null; pendingPt = null } }
+                        }
                         if (tool == DrawTool.SELECT) {
                             Strip {
                                 Text("${sel.members.size}M ${sel.nodes.size}N", color = InkB, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
@@ -687,6 +765,12 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         validation?.let { v -> Pill("Validation ✘${v.errors} ⚠${v.warnings}", v.errors > 0) { showValidation = true } }
                         rcc?.let { r -> Text("RCC ${r.size} · steel ${steel.size} · ✘ ${r.count { !it.ok } + steel.count { !it.ok }}", color = InkB, fontSize = 12.sp) }
                         Pill("PDF", false) { report() }
+                        if (model.walls.isNotEmpty()) Drop("Retaining walls", model.walls.map { w -> "W${w.id} ${w.type.label.lowercase()} H ${fmt2(w.height)} m" }) { k ->
+                            runCatching { com.structura.core.fem.RetainingWalls.design(model.walls[k]) }.onSuccess { d ->
+                                status = d.summary
+                                runCatching { com.structura.app.report.PdfExport.share(context, d.report) }.onFailure { status = "Wall report: ${it.message}" }
+                            }.onFailure { status = "Wall: ${it.message}" }
+                        }
                         rcc?.let { r -> Drop("Junction details", listOf("Exterior joint", "Interior joint", "Roof joint", "Column splice", "Footing–column")) { k ->
                             runCatching {
                                 val js = com.structura.core.fem.MemberDrawings.junctions(model, r, footings)
@@ -945,6 +1029,11 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    elemDlg?.let { kind -> ElementDialog(if (tpl.kind == kind) tpl else ElemTpl(kind), onDismiss = { elemDlg = null }) { t2 ->
+        tpl = t2; elemDlg = null; tool = DrawTool.ELEMENT; pending = null; pendingPt = null; mode = Mode.EDIT
+        status = "${t2.kind.label}: ${t2.kind.hint}"
+        if (t2.kind.place == Place.BAY || t2.kind == Elem.COLUMN_RECT || t2.kind == Elem.COLUMN_CIRC || t2.kind == Elem.STEEL_COLUMN || t2.kind.place == Place.TWO_POINT) { camera.top(); plane = Plane.XY }
+    } }
     lateralDlg?.let { kind -> LateralDialog(kind, onDismiss = { lateralDlg = null }) { fn ->
         runCatching { fn(model) }.onSuccess { a -> commit(a.model, a.message) }.onFailure { status = "Lateral: ${it.message}" }
         lateralDlg = null
@@ -1415,6 +1504,7 @@ private fun PhaseIcon(p: Phase, c: Color) = Canvas(Modifier.size(22.dp)) {
 
 /** Drawing tools available directly in the Workbench space. */
 enum class DrawTool(val label: String, val hint: String) {
+    ELEMENT("Element", "place the chosen element"),
     SELECT("Select", "tap nodes / members to select; then Move, Copy, Mirror …"),
     NODE("Node", "tap the grid to place a node"),
     MEMBER("Member", "tap start, then end; tap the last node again to stop"),
@@ -1541,6 +1631,136 @@ private fun EditOpDialog(
                 }.onFailure { onApply(model, null, "Not applied: ${it.message}") }
             }) { Text("Apply") }
         },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+/** How an element is placed. */
+enum class Place { LINE, CHAIN, COLUMN, NODE, MEMBER, BAY, TWO_POINT }
+
+/** Element palette of the Edit space. */
+enum class Elem(val label: String, val place: Place, val role: com.structura.core.fem.MemberRole?, val hint: String) {
+    SIMPLE_BEAM("Simply supported beam", Place.LINE, com.structura.core.fem.MemberRole.SIMPLE_BEAM, "tap the two supports (ends released, IS 456 Cl. 22.2(a))"),
+    CONTINUOUS_BEAM("Continuous beam", Place.CHAIN, com.structura.core.fem.MemberRole.CONTINUOUS_BEAM, "tap the supports one after another; tap the last again to stop"),
+    CANTILEVER("Cantilever beam", Place.LINE, com.structura.core.fem.MemberRole.CANTILEVER, "tap the fixed end (column / beam), then the free end"),
+    T_BEAM("T-beam (slab flange)", Place.CHAIN, com.structura.core.fem.MemberRole.T_BEAM, "tap the supports; flange from the slab, bf = l0/6 + bw + 6Df"),
+    LINTEL("Lintel (+ sunshade)", Place.LINE, com.structura.core.fem.MemberRole.LINTEL, "tap the two bearings over the opening"),
+    PLINTH_BEAM("Plinth beam", Place.CHAIN, com.structura.core.fem.MemberRole.PLINTH_BEAM, "tap column bases one after another"),
+    GROUND_BEAM("Ground / tie beam", Place.CHAIN, com.structura.core.fem.MemberRole.GROUND_BEAM, "tap the footing nodes to tie (IS 1893 Cl. 7.12.1)"),
+    COLUMN_RECT("Column — rectangular", Place.COLUMN, com.structura.core.fem.MemberRole.COLUMN, "tap a point in plan: the column goes down to the level below (or up from the ground)"),
+    COLUMN_CIRC("Column — circular", Place.COLUMN, com.structura.core.fem.MemberRole.COLUMN, "tap a point in plan"),
+    FOOTING("Footing", Place.NODE, null, "tap a column base node"),
+    SLAB("Slab", Place.BAY, null, "tap inside a bay of beams (plan view)"),
+    SUNSHADE("Sunshade on lintel", Place.MEMBER, null, "tap the lintel / beam"),
+    RW_CANTILEVER("Retaining wall — cantilever", Place.TWO_POINT, null, "tap the start and end of the wall; earth on the left"),
+    RW_COUNTERFORT("Retaining wall — counterfort", Place.TWO_POINT, null, "tap the start and end of the wall; earth on the left"),
+    STEEL_BEAM("Steel beam (ISMB)", Place.CHAIN, com.structura.core.fem.MemberRole.BEAM, "tap the supports"),
+    STEEL_COLUMN("Steel column (ISHB)", Place.COLUMN, com.structura.core.fem.MemberRole.COLUMN, "tap a point in plan"),
+    BRACE("Steel brace (tube)", Place.LINE, null, "tap the two ends of the brace"),
+}
+
+/** Dimensions and properties of the element being placed (m, kN, MPa). */
+data class ElemTpl(
+    val kind: Elem, val b: Double = defB(kind), val d: Double = defD(kind), val fck: Double = 25.0, val height: Double = 3.0,
+    val steel: String = defSteel(kind), val footing: com.structura.core.fem.FootingType = com.structura.core.fem.FootingType.PAD,
+    val sbc: Double = 200.0, val df: Double = 1.5, val slabT: Double = 0.15, val ll: Double = 2.0, val ff: Double = 1.0,
+    val proj: Double = if (kind == Elem.SUNSHADE) 0.6 else 0.0, val wallH: Double = 4.0, val phi: Double = 30.0, val gamma: Double = 18.0,
+    val q: Double = 10.0, val spacing: Double = 3.0,
+) {
+    val isSteel get() = kind == Elem.STEEL_BEAM || kind == Elem.STEEL_COLUMN || kind == Elem.BRACE
+    fun material(): com.structura.core.fem.Material = if (isSteel) com.structura.core.fem.Material.steel(250.0) else com.structura.core.fem.Material.concrete(fck)
+    fun section(): com.structura.core.fem.Section = when {
+        isSteel -> com.structura.core.steel.SteelSection.library.firstOrNull { it.name == steel }?.let { com.structura.core.steel.SteelModelCheck.femSection(it) }
+            ?: com.structura.core.fem.Section.rect(0.1, 0.1)
+        kind == Elem.COLUMN_CIRC -> com.structura.core.fem.Section.circle(d)
+        else -> com.structura.core.fem.Section.rect(b, d)
+    }
+    fun describe(): String = when (kind.place) {
+        Place.NODE -> "${footing.label}, SBC ${fmtN(sbc)}, founded ${fmtN(df)} m"
+        Place.BAY -> "slab ${fmtN(slabT * 1000)} mm, LL ${fmtN(ll)}, FF ${fmtN(ff)} kN/m², M${fmtN(fck)}"
+        Place.MEMBER -> "sunshade ${fmtN(proj * 1000)} mm"
+        Place.TWO_POINT -> "H ${fmtN(wallH)} m, φ ${fmtN(phi)}°, γ ${fmtN(gamma)}, q ${fmtN(q)}, SBC ${fmtN(sbc)}" + if (kind == Elem.RW_COUNTERFORT) ", cf @ ${fmtN(spacing)} m" else ""
+        else -> if (isSteel) steel else if (kind == Elem.COLUMN_CIRC) "Ø${fmtN(d * 1000)} M${fmtN(fck)}" else "${fmtN(b * 1000)}×${fmtN(d * 1000)} M${fmtN(fck)}" +
+            (if (kind == Elem.LINTEL && proj > 0) " + sunshade ${fmtN(proj * 1000)}" else "")
+    }
+}
+
+private fun fmtN(v: Double) = if (kotlin.math.abs(v - Math.round(v)) < 1e-9) Math.round(v).toString() else String.format(java.util.Locale.US, "%.2f", v)
+private fun defB(k: Elem) = when (k) { Elem.LINTEL, Elem.PLINTH_BEAM -> 0.23; Elem.COLUMN_RECT -> 0.3; else -> 0.3 }
+private fun defD(k: Elem) = when (k) { Elem.LINTEL -> 0.15; Elem.PLINTH_BEAM -> 0.45; Elem.GROUND_BEAM -> 0.45; Elem.COLUMN_RECT -> 0.45; Elem.COLUMN_CIRC -> 0.45; Elem.CANTILEVER -> 0.45; else -> 0.45 }
+private fun defSteel(k: Elem) = when (k) {
+    Elem.STEEL_COLUMN -> "ISHB 200"
+    Elem.BRACE -> com.structura.core.steel.SteelSection.library.firstOrNull { it.name.startsWith("CHS") }?.name ?: "ISMB 300"
+    else -> "ISMB 300"
+}
+
+/** Pop-up to assign the dimensions and properties of an element before placing it. */
+@Composable
+private fun ElementDialog(t0: ElemTpl, onDismiss: () -> Unit, onApply: (ElemTpl) -> Unit) {
+    var t by remember(t0) { mutableStateOf(t0) }
+    val k = t.kind
+    @Composable fun num(label: String, v: Double, scale: Double = 1.0, set: (Double) -> Unit) {
+        var txt by remember(label) { mutableStateOf(fmtN(v * scale)) }
+        androidx.compose.material3.OutlinedTextField(txt, { s -> txt = s; s.toDoubleOrNull()?.let { set(it / scale) } }, label = { Text(label) }, singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth())
+    }
+    val grades = listOf(20.0, 25.0, 30.0, 35.0, 40.0)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(k.label) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(k.hint, color = Grey, fontSize = 12.sp)
+                when {
+                    t.isSteel -> {
+                        val fam = when (k) { Elem.STEEL_COLUMN -> listOf("ISHB", "ISMB", "SHS", "CHS"); Elem.BRACE -> listOf("CHS", "SHS", "RHS"); else -> listOf("ISMB", "ISMC", "RHS") }
+                        val secs = com.structura.core.steel.SteelSection.library.filter { s -> fam.any { s.name.startsWith(it) } }.map { it.name }
+                        Drop("Section", secs, secs.indexOf(t.steel).takeIf { it >= 0 }) { t = t.copy(steel = secs[it]) }
+                        if (k == Elem.STEEL_COLUMN) num("Height (m)", t.height) { t = t.copy(height = it) }
+                        Text("Steel E250 (IS 2062); member checks to IS 800, connections to IS 800 / SP 6(1).", color = Grey, fontSize = 12.sp)
+                    }
+                    k.place == Place.NODE -> {
+                        val ft = com.structura.core.fem.FootingType.entries.filter { it != com.structura.core.fem.FootingType.COMBINED }
+                        Drop("Type", ft.map { it.label }, ft.indexOf(t.footing)) { t = t.copy(footing = ft[it]) }
+                        num("SBC (kN/m²)", t.sbc) { t = t.copy(sbc = it) }
+                        num("Founding depth below the support (m)", t.df) { t = t.copy(df = it) }
+                    }
+                    k.place == Place.BAY -> {
+                        num("Thickness (mm)", t.slabT, 1000.0) { t = t.copy(slabT = it) }
+                        num("Live load (kN/m²)", t.ll) { t = t.copy(ll = it) }
+                        num("Floor finish (kN/m²)", t.ff) { t = t.copy(ff = it) }
+                        Drop("Concrete", grades.map { "M${it.toInt()}" }, grades.indexOf(t.fck)) { t = t.copy(fck = grades[it]) }
+                    }
+                    k.place == Place.MEMBER -> num("Projection (mm)", t.proj, 1000.0) { t = t.copy(proj = it) }
+                    k.place == Place.TWO_POINT -> {
+                        num("Height H, top of stem to underside of base (m)", t.wallH) { t = t.copy(wallH = it) }
+                        num("Soil angle φ (°)", t.phi) { t = t.copy(phi = it) }
+                        num("Soil unit weight γ (kN/m³)", t.gamma) { t = t.copy(gamma = it) }
+                        num("Surcharge q (kN/m²)", t.q) { t = t.copy(q = it) }
+                        num("SBC (kN/m²)", t.sbc) { t = t.copy(sbc = it) }
+                        if (k == Elem.RW_COUNTERFORT) num("Counterfort spacing (m)", t.spacing) { t = t.copy(spacing = it) }
+                        Drop("Concrete", grades.map { "M${it.toInt()}" }, grades.indexOf(t.fck)) { t = t.copy(fck = grades[it]) }
+                    }
+                    else -> {
+                        if (k == Elem.COLUMN_CIRC) num("Diameter (mm)", t.d, 1000.0) { t = t.copy(d = it) }
+                        else { num("Width b (mm)", t.b, 1000.0) { t = t.copy(b = it) }; num("Depth D (mm)", t.d, 1000.0) { t = t.copy(d = it) } }
+                        Drop("Concrete", grades.map { "M${it.toInt()}" }, grades.indexOf(t.fck)) { t = t.copy(fck = grades[it]) }
+                        if (k.place == Place.COLUMN) {
+                            num("Height (m)", t.height) { t = t.copy(height = it) }
+                            val ft = com.structura.core.fem.FootingType.entries.filter { it != com.structura.core.fem.FootingType.COMBINED }
+                            Drop("Footing at a ground base", ft.map { it.label }, ft.indexOf(t.footing)) { t = t.copy(footing = ft[it]) }
+                            num("SBC (kN/m²)", t.sbc) { t = t.copy(sbc = it) }
+                        }
+                        if (k == Elem.LINTEL) num("Sunshade projection (mm, 0 = none)", t.proj, 1000.0) { t = t.copy(proj = it) }
+                        if (k == Elem.T_BEAM) Text("Flange from the slab at this level (Df = slab thickness, else 120 mm); hogging designed as rectangular.", color = Grey, fontSize = 12.sp)
+                        if (k == Elem.SIMPLE_BEAM) Text("Both ends released (moment-free) in the analysis.", color = Grey, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onApply(t) }) { Text("Place") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

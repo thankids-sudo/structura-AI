@@ -153,6 +153,30 @@ object ModelScenes {
                 sb.label(mid + face + out * proj + up * (zTop + 0.1), "SS ${f0(proj * 1000)} on M${m.id}")
             }
         }
+        // ---- retaining walls (cantilever / counterfort) along their lines, retained earth on the left of the line
+        if (!detail && model.walls.isNotEmpty()) {
+            sb.stage("Retaining walls")
+            for (w in model.walls) {
+                val dz = runCatching { com.structura.core.fem.RetainingWalls.design(w) }.getOrNull() ?: continue
+                val l = w.length.coerceAtLeast(1e-6)
+                val ax = V((w.x1 - w.x0) / l, (w.y1 - w.y0) / l, 0.0); val nl = V(-ax.y, ax.x, 0.0); val up = V(0.0, 0.0, 1.0)
+                val hs = w.height - dz.base
+                val zb = w.z - hs                                  // top of base
+                val p0 = V(w.x0, w.y0, zb); val p1 = V(w.x1, w.y1, zb)
+                val heelEnd = dz.b - dz.toe
+                sb.solid(Solids.sweep(p0, p1, nl, up, listOf(-dz.toe to -dz.base, heelEnd to -dz.base, heelEnd to 0.0, -dz.toe to 0.0)), Mat.CONCRETE)     // base
+                sb.solid(Solids.sweep(p0, p1, nl, up, listOf(0.0 to 0.0, dz.stemBot to 0.0, dz.stemTop to hs, 0.0 to hs)), Mat.CONCRETE)                 // stem
+                if (w.type == com.structura.core.fem.WallType.COUNTERFORT) {
+                    val n = kotlin.math.max(1, (l / w.spacing).toInt())
+                    for (k in 0..n) {
+                        val s0 = (l * k / n - 0.2).coerceIn(0.0, l - 0.4)
+                        sb.solid(Solids.sweep(p0 + ax * s0, p0 + ax * (s0 + 0.4), nl, up, listOf(dz.stemBot to 0.0, heelEnd to 0.0, dz.stemTop to hs)), Mat.CONCRETE)
+                    }
+                }
+                sb.solid(Solids.sweep(p0, p1, nl, up, listOf(dz.stemBot + 0.02 to 0.0, heelEnd + 1.0 to 0.0, heelEnd + 1.0 to hs, dz.stemTop + 0.02 to hs)), Mat.SOIL) // retained earth
+                sb.label(p0 + ax * (l / 2) + up * (hs + 0.3), "W${w.id} ${w.type.label.lowercase()} H ${f2(w.height)} · base ${f2(dz.b)} m ${if (dz.ok) "✔" else "✘"}", strong = true)
+            }
+        }
         // ---- self-supporting arch roof on RCC gutters over the eave beams (godown)
         val arch = model.arch
         if (!detail && arch != null) {

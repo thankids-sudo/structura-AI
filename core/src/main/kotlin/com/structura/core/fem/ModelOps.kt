@@ -214,6 +214,7 @@ object ModelOps {
             planeXZ = base.planeXZ && add.planeXZ && base.nodes.isEmpty(),
             roles = base.roles + add.roles.mapKeys { it.key + m0 },
             sunshades = base.sunshades + add.sunshades.mapKeys { it.key + m0 },
+            walls = base.walls + add.walls.mapIndexed { k, w -> w.copy(id = (base.walls.maxOfOrNull { it.id } ?: 0) + k + 1, x0 = w.x0 + offset.x, x1 = w.x1 + offset.x, y0 = w.y0 + offset.y, y1 = w.y1 + offset.y, z = w.z + offset.z) },
             arch = base.arch ?: add.arch?.let { a -> a.copy(x0 = a.x0 + offset.x, x1 = a.x1 + offset.x, y0 = a.y0 + offset.y, y1 = a.y1 + offset.y, z = a.z + offset.z) },
             cad = base.cad + add.cad.map { e -> e.copy(pts = e.pts.map { it + offset }) },
             slabs = base.slabs + add.slabs.map { sl -> sl.copy(id = sl.id + (base.slabs.maxOfOrNull { it.id } ?: 0), nodes = sl.nodes.map { it + n0 }) },

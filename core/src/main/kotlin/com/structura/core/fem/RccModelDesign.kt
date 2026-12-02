@@ -64,6 +64,12 @@ object RccModelDesign {
 
     /** Support condition of a beam from its connectivity (for the l/d basic value). */
     fun beamSupport(model: FrameModel, mem: Member): IS456.Support {
+        when (model.roles[mem.id]) {
+            MemberRole.CANTILEVER -> return IS456.Support.CANTILEVER
+            MemberRole.SIMPLE_BEAM -> return IS456.Support.SIMPLY_SUPPORTED
+            MemberRole.CONTINUOUS_BEAM -> return IS456.Support.CONTINUOUS
+            else -> {}
+        }
         fun degree(n: Int) = model.members.count { it.id != mem.id && (it.i == n || it.j == n) } + (if (model.supports.any { it.node == n }) 1 else 0)
         val di = degree(mem.i); val dj = degree(mem.j)
         fun beamAt(n: Int) = model.members.any { o ->
@@ -191,9 +197,16 @@ object RccModelDesign {
         // ---- beam
         val sup = beamSupport(model, mem)
         val spanMm = len * 1000
-        fun beam(mu: Double, vu: Double) = BeamDesigner.design(BeamInput(widthB = b, overallDepthD = d, effectiveSpan = spanMm, support = sup,
-            fck = fc, fy = fy, factoredMoment = max(mu, 0.5), factoredShear = max(vu, 0.5)))
-        val sag = beam(if (sup == IS456.Support.CANTILEVER) 0.5 else e.myPos, e.vz)
+        // T-beam: slab flange in compression for sagging, bf = l0/6 + bw + 6Df ≤ bw + clear spacing (Cl. 23.1.2(a))
+        val tee = role == MemberRole.T_BEAM && sup != IS456.Support.CANTILEVER
+        val df = if (tee) (model.slabs.filter { sl -> sl.nodes.any { n -> n == mem.i || n == mem.j } }.maxOfOrNull { it.t * 1000 } ?: 120.0) else 0.0
+        val l0 = spanMm * (if (sup == IS456.Support.CONTINUOUS) 0.7 else 1.0)
+        val bfT = if (tee) kotlin.math.min(l0 / 6 + b + 6 * df, b + 2 * 1500.0) else 0.0
+        fun beam(mu: Double, vu: Double, flange: Boolean = false) = BeamDesigner.design(BeamInput(widthB = b, overallDepthD = d, effectiveSpan = spanMm, support = sup,
+            fck = fc, fy = fy, factoredMoment = max(mu, 0.5), factoredShear = max(vu, 0.5),
+            flangeWidth = if (flange) bfT else 0.0, flangeDepth = if (flange) df else 0.0))
+        val sag = beam(if (sup == IS456.Support.CANTILEVER) 0.5 else e.myPos, e.vz, tee)
+        if (tee) checks += DesignCheck("T-beam flange", "bf = l0/6 + bw + 6Df = ${f1(bfT)} mm, Df ${f1(df)} mm", "sagging designed as flanged; hogging as rectangular (flange in tension)", Status.INFO, IS456.ref("Cl. 23.1.2"))
         val hog = if (e.myNeg > 0.5) beam(e.myNeg, e.vz) else null
         sag.checks.forEach { c -> checks += c.copy(item = (if (sup == IS456.Support.CANTILEVER) "" else "Sagging · ") + c.item) }
         hog?.checks?.filter { !it.item.startsWith("Deflection") && !it.item.startsWith("Concrete grade") && !it.item.startsWith("Nominal cover") }
