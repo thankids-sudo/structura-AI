@@ -34,7 +34,8 @@ object CounterfortWall {
     )
 
     class Result(val b: Double, val checks: List<DesignCheck>, val report: ReportDoc, val scene: com.structura.core.viz.Scene3D? = null,
-                 val toe: Double = 0.0, val base: Double = 0.0, val stem: Double = 0.0) {
+                 val toe: Double = 0.0, val base: Double = 0.0, val stem: Double = 0.0,
+                 /** Reinforcement rows: element, bars, face. */ val bars: List<List<String>> = emptyList(), val nCf: Int = 0, val bar: Double = 16.0) {
         val ok get() = checks.none { it.status == com.structura.core.rcc.Status.FAIL }
     }
 
@@ -136,15 +137,16 @@ object CounterfortWall {
         rb.fig(plan(s, inp.stem, inp.counterfort, l))
         rb.h("2. Stability and design").steps(steps)
         rb.h("3. Checks").checks(checks)
-        rb.h("4. Reinforcement").table(listOf("Element", "Bars", "Face"), listOf(
+        val barRows = listOf(
             listOf("Stem at counterforts", stemSup, "earth face, horizontal"), listOf("Stem mid-span", stemMid, "front face, horizontal"),
             listOf("Heel at counterforts", heelSup, "top"), listOf("Heel mid-span", heelMid, "bottom"), listOf("Toe", toe, "bottom"),
             listOf("Counterfort main", "$nCf φ${f0(inp.bar)}", "inclined back face"),
             listOf("Ties", "${f0(asH)} / ${f0(asV)} mm²/m", "horizontal / vertical, two-legged"),
-        ))
+        )
+        rb.h("4. Reinforcement").table(listOf("Element", "Bars", "Face"), barRows)
         val scene = com.structura.core.viz.WallScenes.counterfort(h, s.b, s.t, d, inp.stem, l, inp.counterfort, ka, inp.gammaSoil, inp.surcharge, s.qmax, s.qmin,
             inp.cover, inp.bar, spacings["Stem at counterforts (base strip)"] ?: 0.2, spacings["Heel at counterforts"] ?: 0.2, spacings["Toe (cantilever)"] ?: 0.2, nCf)
-        return Result(s.b, checks, rb.build(), scene, s.t, d, inp.stem)
+        return Result(s.b, checks, rb.build(), scene, s.t, d, inp.stem, barRows, nCf, inp.bar)
     }
 
     private fun section(s: RetainingWall.Stability, tb: Double, d: Double, h: Double): ReportDoc.Block.Figure {

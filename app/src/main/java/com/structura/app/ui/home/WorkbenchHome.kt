@@ -435,6 +435,13 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     ?: run { status = "No closed bay of beams there — tap inside four beams at a floor level"; return }
                 commit(com.structura.core.fem.SlabSystem.addSlabs(model, listOf(bay), tpl.slabT, tpl.ll, tpl.ff, tpl.fck), "Slab ${fmt0(tpl.slabT * 1000)} mm on bay ${fmt2(bay.lx)} × ${fmt2(bay.ly)} m")
             }
+            Place.STAIR -> {
+                val p = point ?: run { status = "Tap the foot of the stair"; return }
+                val st = com.structura.core.fem.StairSpec(com.structura.core.rcc.Staircase.nextId(model), p.x, p.y, p.z, tpl.height, tpl.stairType, tpl.stairW,
+                    tpl.riser, tpl.tread, tpl.alongX, if (tpl.ll < 3.0) 3.0 else tpl.ll, 1.0, tpl.fck)
+                val r = runCatching { com.structura.core.rcc.Staircase.design(st) }.getOrNull()
+                commit(model.copy(stairs = model.stairs + st), r?.summary ?: "Staircase S${st.id} added")
+            }
             Place.TWO_POINT -> {
                 val p = point ?: run { status = "Tap the grid"; return }
                 val p0 = pendingPt
@@ -768,8 +775,16 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         if (model.walls.isNotEmpty()) Drop("Retaining walls", model.walls.map { w -> "W${w.id} ${w.type.label.lowercase()} H ${fmt2(w.height)} m" }) { k ->
                             runCatching { com.structura.core.fem.RetainingWalls.design(model.walls[k]) }.onSuccess { d ->
                                 status = d.summary
-                                runCatching { com.structura.app.report.PdfExport.share(context, d.report) }.onFailure { status = "Wall report: ${it.message}" }
+                                inlineDwg = com.structura.core.drawing.RetainingWallDetailer.detail(d) to { d.report }; dwgFit++
                             }.onFailure { status = "Wall: ${it.message}" }
+                        }
+                        if (model.stairs.isNotEmpty()) Drop("Staircases", model.stairs.map { st -> "S${st.id} ${st.type.label.substringBefore(" (").lowercase()}" }) { k ->
+                            runCatching { com.structura.core.rcc.Staircase.design(model.stairs[k]) }.onSuccess { r ->
+                                status = r.summary
+                                val dw = com.structura.core.drawing.StairDetailer.detail(r)
+                                inlineDwg = dw to { com.structura.core.report.ReportDoc(dw.title, "IS 456 Cl. 33 · SP 34", listOf(com.structura.core.report.ReportDoc.Block.Steps(r.steps),
+                                    com.structura.core.report.ReportDoc.Block.Checks(r.checks)) + com.structura.core.report.DrawingFigure.all(dw)) }; dwgFit++
+                            }.onFailure { status = "Stair: ${it.message}" }
                         }
                         rcc?.let { r -> Drop("Junction details", listOf("Exterior joint", "Interior joint", "Roof joint", "Column splice", "Footing–column")) { k ->
                             runCatching {
@@ -1032,7 +1047,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     elemDlg?.let { kind -> ElementDialog(if (tpl.kind == kind) tpl else ElemTpl(kind), onDismiss = { elemDlg = null }) { t2 ->
         tpl = t2; elemDlg = null; tool = DrawTool.ELEMENT; pending = null; pendingPt = null; mode = Mode.EDIT
         status = "${t2.kind.label}: ${t2.kind.hint}"
-        if (t2.kind.place == Place.BAY || t2.kind == Elem.COLUMN_RECT || t2.kind == Elem.COLUMN_CIRC || t2.kind == Elem.STEEL_COLUMN || t2.kind.place == Place.TWO_POINT) { camera.top(); plane = Plane.XY }
+        if (t2.kind.place == Place.BAY || t2.kind.place == Place.STAIR || t2.kind == Elem.COLUMN_RECT || t2.kind == Elem.COLUMN_CIRC || t2.kind == Elem.STEEL_COLUMN || t2.kind.place == Place.TWO_POINT) { camera.top(); plane = Plane.XY }
     } }
     lateralDlg?.let { kind -> LateralDialog(kind, onDismiss = { lateralDlg = null }) { fn ->
         runCatching { fn(model) }.onSuccess { a -> commit(a.model, a.message) }.onFailure { status = "Lateral: ${it.message}" }
@@ -1637,7 +1652,7 @@ private fun EditOpDialog(
 
 
 /** How an element is placed. */
-enum class Place { LINE, CHAIN, COLUMN, NODE, MEMBER, BAY, TWO_POINT }
+enum class Place { LINE, CHAIN, COLUMN, NODE, MEMBER, BAY, TWO_POINT, STAIR }
 
 /** Element palette of the Edit space. */
 enum class Elem(val label: String, val place: Place, val role: com.structura.core.fem.MemberRole?, val hint: String) {
@@ -1653,6 +1668,7 @@ enum class Elem(val label: String, val place: Place, val role: com.structura.cor
     FOOTING("Footing", Place.NODE, null, "tap a column base node"),
     SLAB("Slab", Place.BAY, null, "tap inside a bay of beams (plan view)"),
     SUNSHADE("Sunshade on lintel", Place.MEMBER, null, "tap the lintel / beam"),
+    STAIR("Staircase", Place.STAIR, null, "tap the foot of the stair in plan (it climbs along +X or +Y)"),
     RW_CANTILEVER("Retaining wall — cantilever", Place.TWO_POINT, null, "tap the start and end of the wall; earth on the left"),
     RW_COUNTERFORT("Retaining wall — counterfort", Place.TWO_POINT, null, "tap the start and end of the wall; earth on the left"),
     STEEL_BEAM("Steel beam (ISMB)", Place.CHAIN, com.structura.core.fem.MemberRole.BEAM, "tap the supports"),
@@ -1667,6 +1683,8 @@ data class ElemTpl(
     val sbc: Double = 200.0, val df: Double = 1.5, val slabT: Double = 0.15, val ll: Double = 2.0, val ff: Double = 1.0,
     val proj: Double = if (kind == Elem.SUNSHADE) 0.6 else 0.0, val wallH: Double = 4.0, val phi: Double = 30.0, val gamma: Double = 18.0,
     val q: Double = 10.0, val spacing: Double = 3.0,
+    val stairType: com.structura.core.fem.StairType = com.structura.core.fem.StairType.DOG_LEGGED, val stairW: Double = 1.2, val riser: Double = 150.0,
+    val tread: Double = 300.0, val alongX: Boolean = true,
 ) {
     val isSteel get() = kind == Elem.STEEL_BEAM || kind == Elem.STEEL_COLUMN || kind == Elem.BRACE
     fun material(): com.structura.core.fem.Material = if (isSteel) com.structura.core.fem.Material.steel(250.0) else com.structura.core.fem.Material.concrete(fck)
@@ -1680,6 +1698,7 @@ data class ElemTpl(
         Place.NODE -> "${footing.label}, SBC ${fmtN(sbc)}, founded ${fmtN(df)} m"
         Place.BAY -> "slab ${fmtN(slabT * 1000)} mm, LL ${fmtN(ll)}, FF ${fmtN(ff)} kN/m², M${fmtN(fck)}"
         Place.MEMBER -> "sunshade ${fmtN(proj * 1000)} mm"
+        Place.STAIR -> "${stairType.label.substringBefore(" (")}, ${fmtN(height)} m, ${fmtN(stairW)} m wide, R ${fmtN(riser)} / T ${fmtN(tread)}, along ${if (alongX) "X" else "Y"}"
         Place.TWO_POINT -> "H ${fmtN(wallH)} m, φ ${fmtN(phi)}°, γ ${fmtN(gamma)}, q ${fmtN(q)}, SBC ${fmtN(sbc)}" + if (kind == Elem.RW_COUNTERFORT) ", cf @ ${fmtN(spacing)} m" else ""
         else -> if (isSteel) steel else if (kind == Elem.COLUMN_CIRC) "Ø${fmtN(d * 1000)} M${fmtN(fck)}" else "${fmtN(b * 1000)}×${fmtN(d * 1000)} M${fmtN(fck)}" +
             (if (kind == Elem.LINTEL && proj > 0) " + sunshade ${fmtN(proj * 1000)}" else "")
@@ -1734,6 +1753,18 @@ private fun ElementDialog(t0: ElemTpl, onDismiss: () -> Unit, onApply: (ElemTpl)
                         Drop("Concrete", grades.map { "M${it.toInt()}" }, grades.indexOf(t.fck)) { t = t.copy(fck = grades[it]) }
                     }
                     k.place == Place.MEMBER -> num("Projection (mm)", t.proj, 1000.0) { t = t.copy(proj = it) }
+                    k.place == Place.STAIR -> {
+                        val sts = com.structura.core.fem.StairType.entries
+                        Drop("Type", sts.map { it.label }, sts.indexOf(t.stairType)) { t = t.copy(stairType = sts[it]) }
+                        num("Floor-to-floor height (m)", t.height) { t = t.copy(height = it) }
+                        num("Flight width (m)", t.stairW) { t = t.copy(stairW = it) }
+                        num("Riser (mm)", t.riser) { t = t.copy(riser = it) }
+                        num("Tread (mm)", t.tread) { t = t.copy(tread = it) }
+                        Drop("Climbs along", listOf("+X", "+Y"), if (t.alongX) 0 else 1) { t = t.copy(alongX = it == 0) }
+                        val lls = listOf(3.0, 4.0, 5.0)
+                        Drop("Imposed load", listOf("3.0 kN/m² residential", "4.0 kN/m² office / public", "5.0 kN/m² assembly"), lls.indexOf(t.ll).takeIf { it >= 0 }) { t = t.copy(ll = lls[it]) }
+                        Drop("Concrete", grades.map { "M${it.toInt()}" }, grades.indexOf(t.fck)) { t = t.copy(fck = grades[it]) }
+                    }
                     k.place == Place.TWO_POINT -> {
                         num("Height H, top of stem to underside of base (m)", t.wallH) { t = t.copy(wallH = it) }
                         num("Soil angle φ (°)", t.phi) { t = t.copy(phi = it) }

@@ -153,6 +153,35 @@ object ModelScenes {
                 sb.label(mid + face + out * proj + up * (zTop + 0.1), "SS ${f0(proj * 1000)} on M${m.id}")
             }
         }
+        // ---- staircases: steps on a waist slab, mid landing for dog-legged stairs
+        if (!detail && model.stairs.isNotEmpty()) {
+            sb.stage("Staircases")
+            for (st in model.stairs) {
+                val r = runCatching { com.structura.core.rcc.Staircase.design(st) }.getOrNull() ?: continue
+                val w = st.width; val tw = r.t / 1000; val R = r.riser / 1000; val T = st.tread / 1000
+                fun at(sAlong: Double, sAcross: Double) = if (st.alongX) (st.x + sAlong) to (st.y + sAcross) else (st.x + sAcross) to (st.y + sAlong)
+                fun box(s0: Double, s1: Double, c0: Double, c1: Double, z0: Double, z1: Double) {
+                    val (xa, ya) = at(s0, c0); val (xb, yb) = at(s1, c1)
+                    sb.solid(Solids.box((xa + xb) / 2, (ya + yb) / 2, z0, z1, kotlin.math.abs(xb - xa), kotlin.math.abs(yb - ya)), Mat.CONCRETE)
+                }
+                val n = r.risersPerFlight
+                fun flight(c0: Double, zStart: Double, forward: Boolean, sStart: Double) {
+                    for (k in 0 until n - 1) {
+                        val zTop = zStart + (k + 1) * R
+                        val sa = if (forward) sStart + k * T else sStart - (k + 1) * T
+                        box(sa, sa + T, c0, c0 + w, zTop - R - tw, zTop)
+                    }
+                }
+                if (st.type == com.structura.core.fem.StairType.DOG_LEGGED) {
+                    flight(0.0, st.z0, true, 0.0)
+                    val zl = st.z0 + n * R
+                    box(r.going, r.going + w, 0.0, 2 * w + 0.1, zl - tw, zl)                       // mid landing
+                    flight(w + 0.1, zl, false, r.going)
+                } else flight(0.0, st.z0, true, 0.0)
+                val (lx, ly) = at(r.going / 2, w)
+                sb.label(V(lx, ly, st.z0 + st.height / 2 + 0.3), "S${st.id} ${st.type.label.lowercase()} · waist ${f0(r.t)} ${if (r.ok) "✔" else "✘"}", strong = true)
+            }
+        }
         // ---- retaining walls (cantilever / counterfort) along their lines, retained earth on the left of the line
         if (!detail && model.walls.isNotEmpty()) {
             sb.stage("Retaining walls")

@@ -37,3 +37,31 @@ class ElementPaletteTest {
         assertTrue(doc.blocks.filterIsInstance<com.structura.core.report.ReportDoc.Block.Heading>().any { it.text.startsWith("Retaining walls") })
     }
 }
+
+class StairWallDrawingTest {
+    @Test
+    fun staircaseDesignSceneAndDrawing() {
+        val s = StairSpec(1, 0.0, 0.0, 0.0, 3.0)
+        val r = com.structura.core.rcc.Staircase.design(s)
+        assertTrue(r.ok)
+        assertEquals(20, r.risersPerFlight * r.nFlight)                       // 3000 / 150
+        assertEquals(2.7 + 1.2 + 0.15, r.span, 1e-9)                           // 9 treads × 300 + landing + bearing
+        // wu·L²/8 by hand with the chosen waist
+        val waist = 25 * r.t / 1000 * Math.sqrt(150.0 * 150 + 300.0 * 300) / 300
+        val wu = 1.5 * (waist + 25 * 0.15 / 2 + 1.0 + 3.0)
+        assertEquals(wu * r.span * r.span / 8, r.mu, 1e-9)
+        val m = Benchmarks.building().copy(stairs = listOf(s))
+        assertTrue(ModelScenes.build(m, null, null).stages.contains("Staircases"))
+        assertEquals(2, com.structura.core.drawing.StairDetailer.detail(r).views.size)
+    }
+
+    @Test
+    fun retainingWallDrawings() {
+        for (t in WallType.entries) {
+            val d = RetainingWalls.design(RetainingWallSpec(1, 0.0, 0.0, 9.0, 0.0, 0.0, t, height = if (t == WallType.CANTILEVER) 4.0 else 7.0, sbc = 200.0))
+            val dw = com.structura.core.drawing.RetainingWallDetailer.detail(d)
+            assertEquals(if (t == WallType.CANTILEVER) listOf("SECTION", "NOTES") else listOf("SECTION", "PLAN", "NOTES"), dw.views.map { it.title })
+            assertTrue(d.bars.isNotEmpty())
+        }
+    }
+}

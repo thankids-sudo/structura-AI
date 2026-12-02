@@ -61,6 +61,8 @@ object ProjectJson {
         }))
         o.put("roles", JSONObject().apply { m.roles.forEach { (k, v) -> put(k.toString(), v.name) } })
         o.put("sunshades", JSONObject().apply { m.sunshades.forEach { (k, v) -> put(k.toString(), v) } })
+        o.put("stairs", org.json.JSONArray().apply { m.stairs.forEach { t -> put(JSONObject().put("id", t.id).put("x", t.x).put("y", t.y).put("z0", t.z0).put("h", t.height)
+            .put("type", t.type.name).put("w", t.width).put("r", t.riser).put("t", t.tread).put("ax", t.alongX).put("ll", t.live).put("ff", t.finish).put("fck", t.fck)) } })
         o.put("walls", org.json.JSONArray().apply { m.walls.forEach { w -> put(JSONObject().put("id", w.id).put("x0", w.x0).put("y0", w.y0).put("x1", w.x1).put("y1", w.y1)
             .put("z", w.z).put("type", w.type.name).put("h", w.height).put("g", w.gamma).put("phi", w.phi).put("q", w.surcharge).put("sbc", w.sbc).put("mu", w.mu)
             .put("fck", w.fck).put("s", w.spacing)) } })
@@ -113,6 +115,10 @@ object ProjectJson {
                     (0 until ps.length()).map { q -> ps.getJSONArray(q).let { v -> Vec3(v.getDouble(0), v.getDouble(1), v.getDouble(2)) } },
                     e.optString("l", "0"), e.optBoolean("c"), e.optDouble("r", 0.0), e.optDouble("a0", 0.0), e.optDouble("a1", 0.0), e.optString("t", ""), e.optDouble("h", 0.15))
             }.getOrNull() } } ?: emptyList(),
+            stairs = o.optJSONArray("stairs")?.let { a -> (0 until a.length()).mapNotNull { k -> runCatching { val t = a.getJSONObject(k)
+                com.structura.core.fem.StairSpec(t.getInt("id"), t.getDouble("x"), t.getDouble("y"), t.getDouble("z0"), t.optDouble("h", 3.0),
+                    com.structura.core.fem.StairType.valueOf(t.optString("type", "DOG_LEGGED")), t.optDouble("w", 1.2), t.optDouble("r", 150.0), t.optDouble("t", 300.0),
+                    t.optBoolean("ax", true), t.optDouble("ll", 3.0), t.optDouble("ff", 1.0), t.optDouble("fck", 25.0)) }.getOrNull() } } ?: emptyList(),
             walls = o.optJSONArray("walls")?.let { a -> (0 until a.length()).mapNotNull { k -> runCatching { val w = a.getJSONObject(k)
                 com.structura.core.fem.RetainingWallSpec(w.getInt("id"), w.getDouble("x0"), w.getDouble("y0"), w.getDouble("x1"), w.getDouble("y1"), w.getDouble("z"),
                     com.structura.core.fem.WallType.valueOf(w.optString("type", "CANTILEVER")), w.optDouble("h", 4.0), w.optDouble("g", 18.0), w.optDouble("phi", 30.0),

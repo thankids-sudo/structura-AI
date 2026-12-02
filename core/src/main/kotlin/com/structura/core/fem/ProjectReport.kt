@@ -89,6 +89,16 @@ object ProjectReport {
                 val d = runCatching { RetainingWalls.design(w) }.getOrNull() ?: continue
                 rb.p(d.summary)
                 rb.checks(d.checks)
+                if (drawings) runCatching { com.structura.core.drawing.RetainingWallDetailer.detail(d) }.getOrNull()?.let { dw ->
+                    com.structura.core.report.DrawingFigure.all(dw).forEach { rb.fig(it) } }
+            }
+        }
+        if (model.stairs.isNotEmpty()) {
+            rb.h("Staircases (IS 456 Cl. 33, SP 34)")
+            for (st in model.stairs) {
+                val r = runCatching { com.structura.core.rcc.Staircase.design(st) }.getOrNull() ?: continue
+                rb.p(r.summary); rb.steps(r.steps); rb.checks(r.checks)
+                if (drawings) com.structura.core.report.DrawingFigure.all(com.structura.core.drawing.StairDetailer.detail(r)).forEach { rb.fig(it) }
             }
         }
         if (model.arch != null) {

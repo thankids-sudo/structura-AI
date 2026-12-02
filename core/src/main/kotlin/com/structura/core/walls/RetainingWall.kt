@@ -37,7 +37,9 @@ object RetainingWall {
         val heel get() = b - t - tb
     }
 
-    class Result(val st: Stability, val checks: List<DesignCheck>, val report: ReportDoc, val scene: com.structura.core.viz.Scene3D? = null)
+    class Result(val st: Stability, val checks: List<DesignCheck>, val report: ReportDoc, val scene: com.structura.core.viz.Scene3D? = null,
+                 /** Bar spacing (m) by element: Stem, Heel, Toe; [bar] φ (mm); [distStem] / [distBase] distribution steel (mm²/m). */
+                 val spacings: Map<String, Double> = emptyMap(), val bar: Double = 16.0, val distStem: Double = 0.0, val distBase: Double = 0.0)
 
     fun ka(phi: Double) = (1 - sin(phi * PI / 180)) / (1 + sin(phi * PI / 180))
 
@@ -145,7 +147,7 @@ object RetainingWall {
         val scene = com.structura.core.viz.WallScenes.cantilever(h, st.b, st.t, d, inp.stemTop, tb, ka, inp.gammaSoil, inp.surcharge, st.qmax, st.qmin,
             st.pa, st.ps, inp.cover, inp.bar, spacings["Stem"] ?: 0.2, spacings["Heel"] ?: 0.2, spacings["Toe"] ?: 0.2,
             com.structura.core.viz.WallScenes.spacingFor(distB, 10.0))
-        return Result(st, checks, rb.build(), scene)
+        return Result(st, checks, rb.build(), scene, spacings.toMap(), inp.bar, dist, distB)
     }
 
     private fun figure(inp: Input, s: Stability, tb: Double, d: Double): ReportDoc.Block.Figure {

@@ -452,6 +452,8 @@ data class FrameModel(
     val arch: ArchSpec? = null,
     /** RCC retaining walls placed in the main space (designed per metre run, see [RetainingWallSpec]). */
     val walls: List<RetainingWallSpec> = emptyList(),
+    /** RCC staircases (see [StairSpec], core/rcc/Staircase). */
+    val stairs: List<StairSpec> = emptyList(),
 ) {
     /** Load cases present in this model (DL is always present when self-weight is on). */
     val loadCases: Set<String>
@@ -522,6 +524,18 @@ data class ArchSpec(
     val span get() = if (spanAlongX) x1 - x0 else y1 - y0
     val length get() = if (spanAlongX) y1 - y0 else x1 - x0
 }
+
+enum class StairType(val label: String) { STRAIGHT("Straight flight"), DOG_LEGGED("Dog-legged (two flights, mid landing)") }
+
+/**
+ * Staircase starting at ([x], [y], [z0]) climbing [height] m, going along +X ([alongX]) or +Y; flight [width] m; riser /
+ * tread mm; landings of the flight width; imposed load [live] kN/m² (IS 875-2: 3.0 residential, 4.0 / 5.0 public).
+ */
+data class StairSpec(
+    val id: Int, val x: Double, val y: Double, val z0: Double, val height: Double = 3.0, val type: StairType = StairType.DOG_LEGGED,
+    val width: Double = 1.2, val riser: Double = 150.0, val tread: Double = 300.0, val alongX: Boolean = true, val live: Double = 3.0,
+    val finish: Double = 1.0, val fck: Double = 25.0,
+)
 
 enum class WallType(val label: String) { CANTILEVER("Cantilever retaining wall"), COUNTERFORT("Counterfort retaining wall") }
 
