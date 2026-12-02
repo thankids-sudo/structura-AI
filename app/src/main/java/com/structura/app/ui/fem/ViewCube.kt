@@ -44,7 +44,7 @@ import kotlin.math.sqrt
  * [onView] reports the named view ("TOP", "FRONT", "RIGHT"… or "ISO") so editors can switch their work plane.
  */
 @Composable
-fun ViewCube(camera: Camera, modifier: Modifier = Modifier, cubeSize: Dp = 92.dp, mono: Boolean = true, onView: (String) -> Unit = {}) {
+fun ViewCube(camera: OrbitCam, modifier: Modifier = Modifier, cubeSize: Dp = 92.dp, mono: Boolean = true, onView: (String) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val onViewState by rememberUpdatedState(onView)
     var hover by remember { mutableStateOf<String?>(null) }
@@ -163,7 +163,7 @@ fun ViewCube(camera: Camera, modifier: Modifier = Modifier, cubeSize: Dp = 92.dp
 }
 
 /** Name of the current view for a camera (for captions): TOP, FRONT … or 3D. */
-fun viewName(camera: Camera): String {
+fun viewName(camera: OrbitCam): String {
     val y = ((camera.yaw % 360f) + 360f) % 360f
     return when {
         camera.pitch > 85f -> "PLAN (TOP)"

@@ -163,12 +163,15 @@ fun dimSegments(model: FrameModel): List<DimSeg> {
 }
 
 /** Orbit camera, hoistable so screens can set Top / Front / Right presets. */
-class Camera(yaw: Float = -35f, pitch: Float = 25f) {
-    var yaw by mutableFloatStateOf(yaw)
-    var pitch by mutableFloatStateOf(pitch)
-    var zoom by mutableFloatStateOf(1f)
-    var panX by mutableFloatStateOf(0f)
-    var panY by mutableFloatStateOf(0f)
+/** Any orbit camera the view cube can drive (line view [Camera], solid view SceneCamera). */
+interface OrbitCam { var yaw: Float; var pitch: Float; var zoom: Float; var panX: Float; var panY: Float }
+
+class Camera(yaw: Float = -35f, pitch: Float = 25f) : OrbitCam {
+    override var yaw by mutableFloatStateOf(yaw)
+    override var pitch by mutableFloatStateOf(pitch)
+    override var zoom by mutableFloatStateOf(1f)
+    override var panX by mutableFloatStateOf(0f)
+    override var panY by mutableFloatStateOf(0f)
 
     fun set(y: Float, p: Float) { yaw = y; pitch = p; zoom = 1f; panX = 0f; panY = 0f }
     /** Re-centre and reset zoom, keeping the viewing direction. */

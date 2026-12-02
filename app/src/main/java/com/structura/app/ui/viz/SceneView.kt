@@ -115,12 +115,12 @@ private fun layerOf(it: Scene3D.Item): SceneLayer = when (it) {
     is Scene3D.Label, is Scene3D.Dim -> SceneLayer.DIMS
 }
 
-class SceneCamera {
-    var yaw by mutableFloatStateOf(-38f)
-    var pitch by mutableFloatStateOf(22f)
-    var zoom by mutableFloatStateOf(1f)
-    var panX by mutableFloatStateOf(0f)
-    var panY by mutableFloatStateOf(0f)
+class SceneCamera : com.structura.app.ui.fem.OrbitCam {
+    override var yaw by mutableFloatStateOf(-38f)
+    override var pitch by mutableFloatStateOf(22f)
+    override var zoom by mutableFloatStateOf(1f)
+    override var panX by mutableFloatStateOf(0f)
+    override var panY by mutableFloatStateOf(0f)
     fun set(y: Float, p: Float) { yaw = y; pitch = p; zoom = 1f; panX = 0f; panY = 0f }
 }
 
@@ -137,18 +137,19 @@ private sealed class Prim(val depth: Double) {
  * zoom, double-tap re-centres. Concrete turns translucent ("X-ray") once the reinforcement is placed.
  */
 @Composable
-fun SceneView(scene: Scene3D, modifier: Modifier = Modifier, fullScreen: Boolean = false, onFullScreen: (() -> Unit)? = null, mono: Boolean = false) {
+fun SceneView(scene: Scene3D, modifier: Modifier = Modifier, fullScreen: Boolean = false, onFullScreen: (() -> Unit)? = null, mono: Boolean = false,
+              /** External camera (e.g. driven by the main-space view cube); auto-spin is off when given. */ camera: SceneCamera? = null) {
     sceneMono = mono
     val bg = if (mono) Color.White else Ground
     val ink = if (mono) Color(0xFF111111) else Ink
     val accent = if (mono) Color(0xFF111111) else Cyan
-    val cam = remember(scene) { SceneCamera() }
+    val cam = camera ?: remember(scene) { SceneCamera() }
     val stagesN = scene.stages.size
     val progress = remember(scene) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var hidden by remember { mutableStateOf(setOf<SceneLayer>()) }
     var xray by remember { mutableStateOf<Boolean?>(null) }         // null = automatic
-    var spin by remember(scene) { mutableStateOf(true) }
+    var spin by remember(scene) { mutableStateOf(camera == null) }
     fun play(from: Float = 0f) {
         scope.launch { progress.snapTo(from); progress.animateTo(stagesN.toFloat(), tween(((stagesN - from) * 1100).toInt().coerceAtLeast(300), easing = LinearEasing)) }
     }

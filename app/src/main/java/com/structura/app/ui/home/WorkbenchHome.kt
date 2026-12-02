@@ -183,6 +183,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var sheet by remember { mutableStateOf<Phase?>(null) }
     var menu by remember { mutableStateOf(false) }
     var godownDlg by remember { mutableStateOf(false) }
+    val solidCam = remember { com.structura.app.ui.viz.SceneCamera() }
+    var editMem by remember { mutableStateOf<Int?>(null) }
     /** Selection pick: 0 tap, 1 window / crossing box, 2 lasso; selRemove = drag removes from the selection. */
     var pick by remember { mutableStateOf(1) }
     var selRemove by remember { mutableStateOf(false) }
@@ -607,7 +609,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             val wpOff = when (plane) { Plane.XY -> ucs.z; Plane.XZ -> ucs.y; Plane.YZ -> ucs.x }
             if (solid) {
                 val scene = remember(model, rcc, footings, slabDes, steelDet) { ModelScenes.build(model, rcc, footings, slabs = slabDes, steelDet = steelDet) }
-                com.structura.app.ui.viz.SceneView(scene, Modifier.fillMaxSize().padding(top = 0.dp, end = 52.dp), mono = true)
+                com.structura.app.ui.viz.SceneView(scene, Modifier.fillMaxSize().padding(top = 0.dp, end = 52.dp), mono = true, camera = solidCam)
             } else FrameView3D(
                 model, if (analyse) shown?.second else null, if (analyse) view else ResultView.MODEL, Modifier.fillMaxSize(), animate = true, camera = camera,
                 memberUtil = util, dark = false, mono = true, resultColors = mode == Mode.ANALYSE || mode == Mode.DESIGN,
@@ -638,16 +640,17 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 .background(Paper.copy(alpha = 0.85f)).padding(horizontal = 4.dp, vertical = 2.dp))
             // view buttons
             Column(Modifier.align(Alignment.TopEnd).padding(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
-                if (!solid) {
+                run {
+                    val cubeCam: com.structura.app.ui.fem.OrbitCam = if (solid) solidCam else camera
                     // interactive UCS / view cube: tap a face for the plan or an elevation, an edge or corner for that view, drag to orbit
-                    com.structura.app.ui.fem.ViewCube(camera, mono = true) { v ->
+                    com.structura.app.ui.fem.ViewCube(cubeCam, mono = true) { v ->
                         if (mode == Mode.EDIT) when (v) { "TOP", "BOTTOM" -> plane = Plane.XY; "FRONT", "BACK" -> plane = Plane.XZ; "RIGHT", "LEFT" -> plane = Plane.YZ }
                         status = if (v == "ISO") "3D view" else "$v view" + if (mode == Mode.EDIT && v != "ISO") " · work plane ${plane.name}" else ""
                     }
-                    Text(com.structura.app.ui.fem.viewName(camera), color = InkB, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
+                    Text(com.structura.app.ui.fem.viewName(cubeCam), color = InkB, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
                         modifier = Modifier.background(Paper.copy(alpha = 0.85f)).padding(horizontal = 4.dp))
                 }
-                Square("⤢") { camera.fit() }
+                Square("⤢") { camera.fit(); solidCam.zoom = 1f; solidCam.panX = 0f; solidCam.panY = 0f }
                 SquareDrop("Show", listOfNotNull("Node / member numbers" to (annLevel >= 1), "Section names" to (annLevel >= 2), "Dimension lines" to dims,
                     "CAD layer" to showCad)) { k ->
                     when (k) {
@@ -913,6 +916,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                                 Pill("✎ Edit length", false) { lenEdit = im.id }
                             }
                             Kv("Section", "${im.section.name} (b ${fmt0(im.section.b * 1000)}, h ${fmt0(im.section.h * 1000)} mm, A ${fmt0(im.section.a * 1e6)} mm²)")
+                            Pill("✎ Edit size, grade, role, releases", true) { editMem = im.id }
                             Kv("Material", "${im.material.name} · E ${fmt0(im.material.e / 1000)} MPa · γ ${fmt1(im.material.gamma)} kN/m³")
                             Strip(pad = false) {
                                 Pill("▭ Change section", false) { opSel = ModelOps.Sel(members = setOf(im.id)); op = EditOp.SECTION }
@@ -1047,6 +1051,12 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    editMem?.let { id -> model.members.firstOrNull { it.id == id }?.let { mem ->
+        MemberEditDialog(mem, model.roles[id] ?: com.structura.core.fem.MemberRole.AUTO, onDismiss = { editMem = null }) { m2, role ->
+            commit(ModelOps.setRole(model.copy(members = model.members.map { if (it.id == id) m2 else it }), setOf(id), role), "M$id: ${m2.section.name}, ${role.label}")
+            editMem = null
+        }
+    } }
     elemDlg?.let { kind -> ElementDialog(if (tpl.kind == kind) tpl else ElemTpl(kind), onDismiss = { elemDlg = null }) { t2 ->
         tpl = t2; elemDlg = null; tool = DrawTool.ELEMENT; pending = null; pendingPt = null; mode = Mode.EDIT
         status = "${t2.kind.label}: ${t2.kind.hint}"
@@ -1795,6 +1805,52 @@ private fun ElementDialog(t0: ElemTpl, onDismiss: () -> Unit, onApply: (ElemTpl)
             }
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { onApply(t) }) { Text("Place") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+/** Pop-up to edit an existing member: size (or steel section), concrete grade, role, section rotation β and end releases. */
+@Composable
+private fun MemberEditDialog(m0: com.structura.core.fem.Member, role0: com.structura.core.fem.MemberRole, onDismiss: () -> Unit,
+                             onApply: (com.structura.core.fem.Member, com.structura.core.fem.MemberRole) -> Unit) {
+    val steel = RccModelDesign.fck(m0.material) == null
+    val circle = m0.section.shape == "CIRCLE"
+    var b by remember { mutableStateOf(fmtN(m0.section.b * 1000)) }
+    var d by remember { mutableStateOf(fmtN(m0.section.h * 1000)) }
+    val grades = listOf(20.0, 25.0, 30.0, 35.0, 40.0)
+    var g by remember { mutableStateOf(grades.indexOf(RccModelDesign.fck(m0.material) ?: 25.0).coerceAtLeast(0)) }
+    val roles = com.structura.core.fem.MemberRole.entries
+    var role by remember { mutableStateOf(role0) }
+    var beta by remember { mutableStateOf(m0.betaDeg) }
+    var rel by remember { mutableStateOf((if (m0.hingeI) 1 else 0) + (if (m0.hingeJ) 2 else 0)) }
+    val lib = com.structura.core.steel.SteelSection.library.map { it.name }
+    var sec by remember { mutableStateOf(m0.section.name) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Member M${m0.id}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (steel) Drop("Steel section", lib, lib.indexOf(sec).takeIf { it >= 0 }) { sec = lib[it] }
+                else {
+                    val kb = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                    if (!circle) androidx.compose.material3.OutlinedTextField(b, { b = it }, label = { Text("Width b (mm)") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
+                    androidx.compose.material3.OutlinedTextField(d, { d = it }, label = { Text(if (circle) "Diameter (mm)" else "Depth D (mm)") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
+                    Drop("Concrete", grades.map { "M${it.toInt()}" }, g) { g = it }
+                }
+                Drop("Role", roles.map { it.label }, roles.indexOf(role)) { role = roles[it] }
+                Drop("Section β", listOf("0°", "90°"), if (beta == 90.0) 1 else 0) { beta = if (it == 1) 90.0 else 0.0 }
+                Drop("End releases", listOf("none (rigid)", "start pinned", "end pinned", "both pinned"), rel) { rel = it }
+                Text("Change applies to the analysis at once; run Design again for the new size.", color = Grey, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            val section = if (steel) com.structura.core.steel.SteelSection.library.firstOrNull { it.name == sec }?.let { com.structura.core.steel.SteelModelCheck.femSection(it) } ?: m0.section
+                else if (circle) com.structura.core.fem.Section.circle((d.toDoubleOrNull() ?: m0.section.h * 1000) / 1000)
+                else com.structura.core.fem.Section.rect((b.toDoubleOrNull() ?: m0.section.b * 1000) / 1000, (d.toDoubleOrNull() ?: m0.section.h * 1000) / 1000)
+            val mat = if (steel) m0.material else com.structura.core.fem.Material.concrete(grades[g])
+            onApply(m0.copy(section = section, material = mat, betaDeg = beta, hingeI = rel and 1 != 0, hingeJ = rel and 2 != 0), role)
+        }) { Text("Apply") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
