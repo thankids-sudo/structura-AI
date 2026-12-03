@@ -410,6 +410,7 @@ fun FrameView3D(
             val pj = Projector(model, camera.yaw, camera.pitch, camera.zoom, size.width, size.height, extras(model), camera.panX, camera.panY)
             val modelSize = pj.modelSize
             workPlane?.takeIf { it.visible }?.let { grid(pj, model, it) }
+            model.grids?.let { structGrid(pj, it, workPlane) }
             if (annotations.cad && model.cad.isNotEmpty()) drawCad(pj, model)
             // floor slabs: light fill, outline, label
             for (sl in model.slabs) {
@@ -599,6 +600,38 @@ private fun DrawScope.grid(pj: Projector, model: FrameModel, wp: WorkPlane) {
         Plane.XY -> lines(lo.x, hi.x, lo.y, hi.y) { u, v -> Vec3(u, v, wp.offset) }
         Plane.XZ -> lines(lo.x, hi.x, lo.z, hi.z) { u, v -> Vec3(u, wp.offset, v) }
         Plane.YZ -> lines(lo.y, hi.y, lo.z, hi.z) { u, v -> Vec3(wp.offset, u, v) }
+    }
+}
+
+/** Structural grid lines (dash-dot) with bubbles: plan grid at the work-plane level, or the elevation grid (columns × levels). */
+private fun DrawScope.structGrid(pj: Projector, g: com.structura.core.fem.GridSystem, wp: WorkPlane?) {
+    val ink = if (viewDark) Color(0xFFB0BEC5) else Color(0xFF555555)
+    val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(22f, 7f, 4f, 7f))
+    val paint = Paint().apply { textSize = 28f; isAntiAlias = true; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD) }
+    val ext = 1.2
+    fun bubble(p: Vec3, label: String) {
+        val c = pj.screen(p)
+        drawCircle(Color.White, 20f, c); drawCircle(ink, 20f, c, style = Stroke(2f))
+        drawIntoCanvas { it.nativeCanvas.drawText(label, c.x, c.y + 10f, paint) }
+    }
+    fun line(a: Vec3, b: Vec3) = drawLine(ink, pj.screen(a), pj.screen(b), 1.6f, pathEffect = dash)
+    val x0 = g.xs.first() - ext; val x1 = g.xs.last() + ext; val y0 = g.ys.first() - ext; val y1 = g.ys.last() + ext
+    when (wp?.plane) {
+        Plane.XZ -> {
+            val z0 = g.levels.first() - 0.6; val z1 = g.levels.last() + 0.8; val y = wp?.offset ?: 0.0
+            g.xs.forEachIndexed { i, x -> line(Vec3(x, y, z0), Vec3(x, y, z1)); bubble(Vec3(x, y, z1 + 0.3), g.xLabel(i)) }
+            g.levels.forEachIndexed { k, z -> line(Vec3(x0, y, z), Vec3(x1, y, z)); bubble(Vec3(x0 - 0.5, y, z), g.levelLabel(k)) }
+        }
+        Plane.YZ -> {
+            val z0 = g.levels.first() - 0.6; val z1 = g.levels.last() + 0.8; val x = wp?.offset ?: 0.0
+            g.ys.forEachIndexed { j, y -> line(Vec3(x, y, z0), Vec3(x, y, z1)); bubble(Vec3(x, y, z1 + 0.3), g.yLabel(j)) }
+            g.levels.forEachIndexed { k, z -> line(Vec3(x, y0, z), Vec3(x, y1, z)); bubble(Vec3(x, y0 - 0.5, z), g.levelLabel(k)) }
+        }
+        else -> {
+            val z = wp?.offset ?: g.levels.first()
+            g.xs.forEachIndexed { i, x -> line(Vec3(x, y0, z), Vec3(x, y1, z)); bubble(Vec3(x, y0 - 0.4, z), g.xLabel(i)) }
+            g.ys.forEachIndexed { j, y -> line(Vec3(x0, y, z), Vec3(x1, y, z)); bubble(Vec3(x0 - 0.4, y, z), g.yLabel(j)) }
+        }
     }
 }
 

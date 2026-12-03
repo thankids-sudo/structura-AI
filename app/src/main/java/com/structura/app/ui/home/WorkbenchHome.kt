@@ -191,6 +191,10 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var ctx by remember { mutableStateOf<Pair<TapInfo, androidx.compose.ui.geometry.Offset>?>(null) }
     var findDlg by remember { mutableStateOf(false) }
     var stripH by remember { mutableStateOf(0) }
+    /** Drafting aids: ortho (axis-aligned from the start point), grid dialog, direct distance / coordinate entry. */
+    var ortho by remember { mutableStateOf(true) }
+    var gridDlg by remember { mutableStateOf(false) }
+    var directDlg by remember { mutableStateOf(false) }
     /** Selection pick: 0 tap, 1 window / crossing box, 2 lasso; selRemove = drag removes from the selection. */
     var pick by remember { mutableStateOf(1) }
     var selRemove by remember { mutableStateOf(false) }
@@ -230,7 +234,8 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     var lpDoc by remember { mutableStateOf<com.structura.core.plan.LaserPlanImport.Doc?>(null) }
     var showCad by remember { mutableStateOf(true) }
     /** Snap a picked point to the nearest CAD vertex / midpoint / centre within 0.35 m (object snap). */
-    fun cadSnap(p: Vec3): Vec3 {
+    fun cadSnap(p0: Vec3): Vec3 {
+        val p = model.grids?.let { com.structura.core.fem.Grids.snap(it, p0) } ?: p0          // structural grid snap (0.4 m)
         if (!showCad || model.cad.isEmpty()) return p
         val c = com.structura.app.ui.fem.cadSnapPoints(model).minByOrNull { (it - p).length } ?: return p
         return if ((c - p).length <= 0.35) c else p
@@ -388,11 +393,20 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }.onFailure { status = "Footing detail: ${it.message}" }
     }
 
+    /** Ortho: from the pending start node keep only the dominant axis of the move (horizontal / vertical lines). */
+    fun orthoFrom(p: Vec3): Vec3 {
+        val s = pending?.let { id -> model.nodes.firstOrNull { it.id == id }?.pos } ?: return p
+        if (!ortho) return p
+        val d = p - s
+        val ax = kotlin.math.abs(d.x); val ay = kotlin.math.abs(d.y); val az = kotlin.math.abs(d.z)
+        return when { ax >= ay && ax >= az -> Vec3(p.x, s.y, s.z); ay >= az -> Vec3(s.x, p.y, s.z); else -> Vec3(s.x, s.y, p.z) }
+    }
+
     /** Places the element template [tpl] from a tap in the Edit space. */
     fun placeElement(t: TapInfo) {
         val E = ModelEditor
         val k = tpl.kind
-        val point = t.node?.let { model.node(it).pos } ?: t.planePoint?.let { cadSnap(it) }
+        val point = t.node?.let { model.node(it).pos } ?: t.planePoint?.let { if (k.place == Place.LINE || k.place == Place.CHAIN) orthoFrom(cadSnap(it)) else cadSnap(it) }
         when (k.place) {
             Place.LINE, Place.CHAIN -> {
                 var m = model
@@ -503,7 +517,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
             DrawTool.NODE -> t.planePoint?.let { cadSnap(it) }?.let { p -> val (m, id) = E.addNode(model, p); if (m !== model) commit(m, "Node N$id") } ?: run { status = "Turn the view — the work plane is edge-on" }
             DrawTool.MEMBER -> {
                 var m = model
-                val target = t.node ?: t.planePoint?.let { cadSnap(it) }?.let { p -> E.addNode(m, p).also { m = it.first }.second }
+                val target = t.node ?: t.planePoint?.let { orthoFrom(cadSnap(it)) }?.let { p -> E.addNode(m, p).also { m = it.first }.second }
                 if (target == null) { status = "Tap a node or the grid"; return }
                 val p0 = pending
                 when {
@@ -720,6 +734,15 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                         Strip {
                             Drop("Element", Elem.entries.map { it.label }, if (tool == DrawTool.ELEMENT) Elem.entries.indexOf(tpl.kind) else null) { k -> elemDlg = Elem.entries[k] }
                             if (tool == DrawTool.ELEMENT) Pill("✎ ${tpl.describe()}", true) { elemDlg = tpl.kind }
+                            Drop("Draft", listOf("Grid & levels / generate frame…", "Type a point: length, @dx,dy,dz or x,y,z…", if (ortho) "Ortho: on → turn off" else "Ortho: off → turn on",
+                                if (model.grids != null) "Remove the grid" else "—")) { k ->
+                                when (k) {
+                                    0 -> gridDlg = true; 1 -> directDlg = true
+                                    2 -> { ortho = !ortho; status = "Ortho ${if (ortho) "on — lines stay along X, Y or Z from the start point" else "off"}" }
+                                    else -> if (model.grids != null) commit(model.copy(grids = null), "Grid removed")
+                                }
+                            }
+                            if ((tool == DrawTool.MEMBER || tool == DrawTool.ELEMENT) && pending != null) Pill("⌨ length / xyz", true) { directDlg = true }
                             DrawTool.entries.filter { it != DrawTool.LOAD && it != DrawTool.UDL && it != DrawTool.ELEMENT }.forEach { t -> Pill(t.label, tool == t) { tool = t; pending = null; pendingPt = null } }
                         }
                         if (tool == DrawTool.SELECT) {
@@ -1144,6 +1167,24 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
         }
     }
 
+    if (gridDlg) GridDialog(onDismiss = { gridDlg = false }) { g, gen, spec ->
+        gridDlg = false
+        if (gen) {
+            commit(com.structura.core.fem.Grids.frame(g, spec, plinth = g.levels.size > 2 && g.levels[1] < 1.2, model.title.ifBlank { "Grid frame" }),
+                "Frame from grid: ${g.xs.size} × ${g.ys.size} lines, ${g.levels.size - 1} storey(s) — columns, beams, plinth beams, supports and footings")
+            mode = Mode.MODEL; camera.iso(); camera.fit()
+        } else {
+            commit(model.copy(grids = g), "Grid ${g.xs.size} × ${g.ys.size}, ${g.levels.size} levels — taps snap to grid lines within 0.4 m")
+            mode = Mode.EDIT; camera.top(); plane = Plane.XY
+        }
+    }
+    if (directDlg) DirectDialog(pending?.let { id -> model.nodes.firstOrNull { it.id == id }?.pos }, plane, onDismiss = { directDlg = false }) { target ->
+        directDlg = false
+        if (tool != DrawTool.MEMBER && tool != DrawTool.ELEMENT) tool = DrawTool.MEMBER
+        val keep = ortho; ortho = false
+        onEditTap(TapInfo(null, null, target))
+        ortho = keep
+    }
     if (findDlg) FindDialog(onDismiss = { findDlg = false }) { q ->
         findDlg = false
         val k = q.trim().uppercase()
@@ -1980,6 +2021,106 @@ private fun FindDialog(onDismiss: () -> Unit, onFind: (String) -> Unit) {
             }
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { onFind(q) }, enabled = q.isNotBlank()) { Text("Find") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+/** Grid & levels (ETABS-style): spacings like "3@5, 4.5"; optionally generate the frame on it. */
+@Composable
+private fun GridDialog(onDismiss: () -> Unit, onApply: (com.structura.core.fem.GridSystem, Boolean, com.structura.core.fem.Grids.FrameSpec) -> Unit) {
+    var xs by remember { mutableStateOf("3@5") }
+    var ys by remember { mutableStateOf("2@4") }
+    var hs by remember { mutableStateOf("3@3.2") }
+    var plinth by remember { mutableStateOf("0.45") }
+    var gen by remember { mutableStateOf(true) }
+    val cols = listOf(0.23 to 0.45, 0.3 to 0.45, 0.3 to 0.6, 0.45 to 0.45); var cs by remember { mutableStateOf(1) }
+    val bms = listOf(0.23 to 0.38, 0.23 to 0.45, 0.3 to 0.45, 0.3 to 0.6); var bs by remember { mutableStateOf(1) }
+    val grades = listOf(20.0, 25.0, 30.0); var g by remember { mutableStateOf(1) }
+    val sbcs = listOf(100.0, 150.0, 200.0, 250.0, 300.0); var sb by remember { mutableStateOf(2) }
+    var err by remember { mutableStateOf<String?>(null) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Grid & levels") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                @Composable fun f(label: String, v: String, set: (String) -> Unit) = androidx.compose.material3.OutlinedTextField(v, set, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                f("X spacings, m (grid 1, 2, 3 …) e.g. 3@5, 4.5", xs) { xs = it }
+                f("Y spacings, m (grid A, B, C …) e.g. 4, 4, 1.5", ys) { ys = it }
+                f("Storey heights, m e.g. 3@3.2", hs) { hs = it }
+                f("Plinth height above the base, m (0 = none)", plinth) { plinth = it }
+                Row(verticalAlignment = Alignment.CenterVertically) { androidx.compose.material3.Switch(gen, { gen = it }); Text("  generate columns, beams, plinth beams, supports and footings", fontSize = 13.sp) }
+                if (gen) {
+                    Drop("Columns", cols.map { "${fmtN(it.first * 1000)} × ${fmtN(it.second * 1000)}" }, cs) { cs = it }
+                    Drop("Beams", bms.map { "${fmtN(it.first * 1000)} × ${fmtN(it.second * 1000)}" }, bs) { bs = it }
+                    Drop("Concrete", grades.map { "M${it.toInt()}" }, g) { g = it }
+                    Drop("SBC", sbcs.map { "${fmtN(it)} kN/m²" }, sb) { sb = it }
+                } else Text("Only the grid is placed: taps snap to grid lines and levels within 0.4 m; draw with Element ▾ or Member.", color = Grey, fontSize = 12.sp)
+                err?.let { Text(it, color = InkB, fontSize = 12.sp) }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            runCatching { com.structura.core.fem.Grids.build(xs, ys, hs, plinth.toDoubleOrNull() ?: 0.0) }
+                .onSuccess { grid -> onApply(grid, gen, com.structura.core.fem.Grids.FrameSpec(com.structura.core.fem.Section.rect(cols[cs].first, cols[cs].second),
+                    com.structura.core.fem.Section.rect(bms[bs].first, bms[bs].second), com.structura.core.fem.Section.rect(0.23, 0.38), grades[g], sbcs[sb])) }
+                .onFailure { err = it.message ?: "Check the spacings" }
+        }) { Text(if (gen) "Generate" else "Place grid") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * Direct entry (AutoCAD-style) of the next point: length + direction from the start point, relative @dx,dy,dz,
+ * or absolute x,y,z.
+ */
+@Composable
+private fun DirectDialog(from: Vec3?, plane: Plane, onDismiss: () -> Unit, onPoint: (Vec3) -> Unit) {
+    var mode by remember { mutableStateOf(if (from != null) 0 else 2) }
+    var len by remember { mutableStateOf("5") }
+    val dirs = listOf("+X →", "−X ←", "+Y ↗", "−Y ↙", "Up +Z", "Down −Z", "Angle in plan (°)")
+    var dir by remember { mutableStateOf(0) }
+    var ang by remember { mutableStateOf("45") }
+    var txt by remember { mutableStateOf(if (from != null) "@5,0,0" else "0,0,0") }
+    var err by remember { mutableStateOf<String?>(null) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (from != null) "Next point from (${fmtN(from.x)}, ${fmtN(from.y)}, ${fmtN(from.z)})" else "Start point") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Drop("Entry", listOf("Length + direction", "Relative @dx,dy,dz", "Absolute x,y,z"), mode) { mode = it }
+                val kb = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                when (mode) {
+                    0 -> {
+                        androidx.compose.material3.OutlinedTextField(len, { len = it }, label = { Text("Length (m)") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
+                        Drop("Direction", dirs, dir) { dir = it }
+                        if (dir == 6) androidx.compose.material3.OutlinedTextField(ang, { ang = it }, label = { Text("Angle from +X, anticlockwise (°)") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
+                    }
+                    else -> androidx.compose.material3.OutlinedTextField(txt, { txt = it }, label = { Text(if (mode == 1) "@dx,dy,dz (m)" else "x,y,z (m)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                Text("Lengths in metres; the point is added and the member drawn from the start point (chains continue).", color = Grey, fontSize = 12.sp)
+                err?.let { Text(it, color = InkB, fontSize = 12.sp) }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            val base = from ?: Vec3(0.0, 0.0, 0.0)
+            val p: Vec3? = when (mode) {
+                0 -> len.toDoubleOrNull()?.let { l ->
+                    when (dir) {
+                        0 -> base + Vec3(l, 0.0, 0.0); 1 -> base + Vec3(-l, 0.0, 0.0); 2 -> base + Vec3(0.0, l, 0.0); 3 -> base + Vec3(0.0, -l, 0.0)
+                        4 -> base + Vec3(0.0, 0.0, l); 5 -> base + Vec3(0.0, 0.0, -l)
+                        else -> ang.toDoubleOrNull()?.let { a -> val r = Math.toRadians(a); base + Vec3(l * kotlin.math.cos(r), l * kotlin.math.sin(r), 0.0) }
+                    }
+                }
+                else -> {
+                    val parts = txt.trim().removePrefix("@").split(',', ' ').filter { it.isNotBlank() }.mapNotNull { it.toDoubleOrNull() }
+                    if (parts.size < 2) null else {
+                        val v = Vec3(parts[0], parts[1], parts.getOrElse(2) { 0.0 })
+                        if (mode == 1 || txt.trim().startsWith("@")) base + v else v
+                    }
+                }
+            }
+            if (p == null) err = "Enter numbers, e.g. 5 or @5,0,0 or 10,4,3.2" else onPoint(p)
+        }) { Text("Place") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

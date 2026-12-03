@@ -454,6 +454,8 @@ data class FrameModel(
     val walls: List<RetainingWallSpec> = emptyList(),
     /** RCC staircases (see [StairSpec], core/rcc/Staircase). */
     val stairs: List<StairSpec> = emptyList(),
+    /** Structural grid and levels (ETABS-style construction grid) used for snapping and frame generation. */
+    val grids: GridSystem? = null,
 ) {
     /** Load cases present in this model (DL is always present when self-weight is on). */
     val loadCases: Set<String>
@@ -523,6 +525,13 @@ data class ArchSpec(
 ) {
     val span get() = if (spanAlongX) x1 - x0 else y1 - y0
     val length get() = if (spanAlongX) y1 - y0 else x1 - x0
+}
+
+/** Grid lines at x = [xs], y = [ys] (m) labelled 1, 2, 3 … / A, B, C …, and floor [levels] z (m) from the base. */
+data class GridSystem(val xs: List<Double>, val ys: List<Double>, val levels: List<Double>) {
+    fun xLabel(i: Int) = "${i + 1}"
+    fun yLabel(i: Int): String = if (i < 26) ('A' + i).toString() else "A${i - 25}"
+    fun levelLabel(i: Int) = if (i == 0) "Base" else "L$i"
 }
 
 enum class StairType(val label: String) { STRAIGHT("Straight flight"), DOG_LEGGED("Dog-legged (two flights, mid landing)") }
