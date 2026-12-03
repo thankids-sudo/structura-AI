@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -189,6 +190,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
     /** Long-press context menu: what was hit and where. */
     var ctx by remember { mutableStateOf<Pair<TapInfo, androidx.compose.ui.geometry.Offset>?>(null) }
     var findDlg by remember { mutableStateOf(false) }
+    var stripH by remember { mutableStateOf(0) }
     /** Selection pick: 0 tap, 1 window / crossing box, 2 lasso; selRemove = drag removes from the selection. */
     var pick by remember { mutableStateOf(1) }
     var selRemove by remember { mutableStateOf(false) }
@@ -435,11 +437,32 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                 commit(ModelOps.setSunshade(model, setOf(id), tpl.proj), "M$id: lintel + sunshade ${fmt0(tpl.proj * 1000)} mm")
             }
             Place.BAY -> {
-                val p = point ?: run { status = "Tap inside a bay (plan view)"; return }
-                val bay = com.structura.core.fem.SlabSystem.bays(model, p.z).firstOrNull { b -> p.x in b.x0..b.x1 && p.y in b.y0..b.y1 }
-                    ?: com.structura.core.fem.SlabSystem.bays(model, model.nodes.filter { kotlin.math.abs(it.z - p.z) < 0.6 }.maxOfOrNull { it.z } ?: p.z).firstOrNull { b -> p.x in b.x0..b.x1 && p.y in b.y0..b.y1 }
-                    ?: run { status = "No closed bay of beams there — tap inside four beams at a floor level"; return }
-                commit(com.structura.core.fem.SlabSystem.addSlabs(model, listOf(bay), tpl.slabT, tpl.ll, tpl.ff, tpl.fck), "Slab ${fmt0(tpl.slabT * 1000)} mm on bay ${fmt2(bay.lx)} × ${fmt2(bay.ly)} m")
+                val S = com.structura.core.fem.SlabSystem
+                // level from the tapped beam / node (works in any view), else from the plane point
+                val mem = t.member?.let { id -> model.members.firstOrNull { it.id == id } }
+                val z = mem?.let { model.node(it.i).z } ?: t.node?.let { model.node(it).z } ?: point?.z ?: run { status = "Tap a beam or node at the floor level"; return }
+                val levels = model.nodes.map { it.z }.distinct()
+                val zl = levels.minByOrNull { kotlin.math.abs(it - z) } ?: z
+                val bays = S.bays(model, zl)
+                if (bays.isEmpty()) { status = "No closed bays of beams at level ${fmt2(zl)} m"; return }
+                val pick = when {
+                    tpl.slabAll -> bays
+                    point != null && mem == null && t.node == null -> bays.filter { b -> point.x in b.x0..b.x1 && point.y in b.y0..b.y1 }.take(1)
+                    mem != null -> {
+                        val a = model.node(mem.i).pos; val b2 = model.node(mem.j).pos
+                        val mx = (a.x + b2.x) / 2; val my = (a.y + b2.y) / 2
+                        val onEdge = bays.filter { b -> mx in b.x0 - 0.01..b.x1 + 0.01 && my in b.y0 - 0.01..b.y1 + 0.01 }
+                        val taken = model.slabs.mapNotNull { S.bayOf(model, it) }
+                        (onEdge.firstOrNull { b -> taken.none { e -> kotlin.math.abs(e.x0 - b.x0) < 0.01 && kotlin.math.abs(e.y0 - b.y0) < 0.01 && kotlin.math.abs(e.z - b.z) < 0.01 } } ?: onEdge.firstOrNull())?.let { listOf(it) } ?: emptyList()
+                    }
+                    else -> emptyList()
+                }
+                if (pick.isEmpty()) { status = "No closed bay there — tap inside four beams in plan, tap one of its beams, or choose Place: whole level"; return }
+                val before = model.slabs.size
+                val m2 = S.addSlabs(model, pick, tpl.slabT, tpl.ll, tpl.ff, tpl.fck, tpl.slabAction)
+                val added = m2.slabs.size - before
+                commit(m2, if (added == 0) "Those bays already have slabs" else "$added slab(s) ${fmt0(tpl.slabT * 1000)} mm ${listOf("auto", "one-way", "two-way")[tpl.slabAction]} at level ${fmt2(zl)} m" +
+                    if (added > 1) " — continuous: edge cases from neighbours (Table 26)" else "")
             }
             Place.STAIR -> {
                 val p = point ?: run { status = "Tap the foot of the stair"; return }
@@ -682,7 +705,7 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(InkB.copy(alpha = 0.85f)).padding(horizontal = 12.dp, vertical = 6.dp))
             }
             // contextual tool strip
-            if (!solid) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(12.dp))
+            if (!solid) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).onSizeChanged { stripH = it.height }.clip(RoundedCornerShape(12.dp))
                 .background(Paper.copy(alpha = 0.96f)).border(BorderStroke(1.dp, Hair), RoundedCornerShape(12.dp)).padding(vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (mode) {
@@ -872,8 +895,9 @@ fun WorkbenchHome(onOpen: (String) -> Unit) {
                     else -> "Done ✔ — full report ▸" to { report() }
                 }
                 next?.let { (label, act) ->
-                    Box(Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(18.dp)).background(InkB).clickable(role = Role.Button) { act() }
-                        .padding(horizontal = 14.dp, vertical = 9.dp)) { Text(label, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    Box(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = with(androidx.compose.ui.platform.LocalDensity.current) { stripH.toDp() } + 14.dp)
+                        .clip(RoundedCornerShape(16.dp)).background(InkB).clickable(role = Role.Button) { act() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)) { Text(label, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
             // ---------------- detail drawing in the same window (over the 3D space)
@@ -1781,6 +1805,7 @@ data class ElemTpl(
     val q: Double = 10.0, val spacing: Double = 3.0,
     val stairType: com.structura.core.fem.StairType = com.structura.core.fem.StairType.DOG_LEGGED, val stairW: Double = 1.2, val riser: Double = 150.0,
     val tread: Double = 300.0, val alongX: Boolean = true,
+    /** Slab: 0 auto / 1 one-way / 2 two-way; [slabAll] = every open bay at the tapped level. */ val slabAction: Int = 0, val slabAll: Boolean = false,
 ) {
     val isSteel get() = kind == Elem.STEEL_BEAM || kind == Elem.STEEL_COLUMN || kind == Elem.BRACE
     fun material(): com.structura.core.fem.Material = if (isSteel) com.structura.core.fem.Material.steel(250.0) else com.structura.core.fem.Material.concrete(fck)
@@ -1792,7 +1817,7 @@ data class ElemTpl(
     }
     fun describe(): String = when (kind.place) {
         Place.NODE -> "${footing.label}, SBC ${fmtN(sbc)}, founded ${fmtN(df)} m"
-        Place.BAY -> "slab ${fmtN(slabT * 1000)} mm, LL ${fmtN(ll)}, FF ${fmtN(ff)} kN/m², M${fmtN(fck)}"
+        Place.BAY -> "slab ${fmtN(slabT * 1000)} mm ${listOf("auto", "one-way", "two-way")[slabAction]}${if (slabAll) ", whole level" else ""}, LL ${fmtN(ll)}, FF ${fmtN(ff)}, M${fmtN(fck)}"
         Place.MEMBER -> "sunshade ${fmtN(proj * 1000)} mm"
         Place.STAIR -> "${stairType.label.substringBefore(" (")}, ${fmtN(height)} m, ${fmtN(stairW)} m wide, R ${fmtN(riser)} / T ${fmtN(tread)}, along ${if (alongX) "X" else "Y"}"
         Place.TWO_POINT -> "H ${fmtN(wallH)} m, φ ${fmtN(phi)}°, γ ${fmtN(gamma)}, q ${fmtN(q)}, SBC ${fmtN(sbc)}" + if (kind == Elem.RW_COUNTERFORT) ", cf @ ${fmtN(spacing)} m" else ""
@@ -1846,6 +1871,8 @@ private fun ElementDialog(t0: ElemTpl, onDismiss: () -> Unit, onApply: (ElemTpl)
                         num("Thickness (mm)", t.slabT, 1000.0) { t = t.copy(slabT = it) }
                         num("Live load (kN/m²)", t.ll) { t = t.copy(ll = it) }
                         num("Floor finish (kN/m²)", t.ff) { t = t.copy(ff = it) }
+                        Drop("Action", listOf("Auto — one-way if ly/lx > 2 (Cl. 24.4)", "One-way (spans the short direction)", "Two-way (Annex D)"), t.slabAction) { t = t.copy(slabAction = it) }
+                        Drop("Place", listOf("One bay — tap inside it or on one of its beams", "Whole level — every open bay (continuous slabs)"), if (t.slabAll) 1 else 0) { t = t.copy(slabAll = it == 1) }
                         Drop("Concrete", grades.map { "M${it.toInt()}" }, grades.indexOf(t.fck)) { t = t.copy(fck = grades[it]) }
                     }
                     k.place == Place.MEMBER -> num("Projection (mm)", t.proj, 1000.0) { t = t.copy(proj = it) }

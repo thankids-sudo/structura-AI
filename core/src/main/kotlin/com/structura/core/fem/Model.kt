@@ -551,4 +551,5 @@ data class RetainingWallSpec(
     val length get() = kotlin.math.hypot(x1 - x0, y1 - y0)
 }
 
-data class SlabSpec(val id: Int, val nodes: List<Int>, val t: Double = 0.125, val live: Double = 2.0, val finishes: Double = 1.0, val fck: Double = 25.0)
+data class SlabSpec(val id: Int, val nodes: List<Int>, val t: Double = 0.125, val live: Double = 2.0, val finishes: Double = 1.0, val fck: Double = 25.0,
+                    /** 0 = auto (one-way when ly/lx > 2, IS 456 Cl. 24.4), 1 = one-way, 2 = two-way. */ val action: Int = 0)

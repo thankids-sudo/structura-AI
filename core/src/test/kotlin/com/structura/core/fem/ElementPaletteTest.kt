@@ -81,3 +81,22 @@ class StairLoadsTest {
         assertEquals(4, loaded.memberLoads.size - m.memberLoads.size)
     }
 }
+
+class SlabActionTest {
+    @Test
+    fun oneWayTwoWayAndWholeLevel() {
+        val m0 = Benchmarks.building()
+        val top = m0.nodes.maxOf { it.z }
+        val bays = SlabSystem.bays(m0, top)
+        val all = SlabSystem.addSlabs(m0, bays, 0.15, 2.0, 1.0, 25.0, action = 1)
+        assertEquals(bays.size, all.slabs.size)
+        val d1 = SlabSystem.design(all)
+        assertTrue(d1.all { !it.input.twoWay })
+        val two = SlabSystem.addSlabs(m0, bays, 0.15, 2.0, 1.0, 25.0, action = 2)
+        assertTrue(SlabSystem.design(two).all { it.input.twoWay })
+        // one-way loads only the long-edge beams (or two opposite edges of a square bay): total load conserved
+        val l1 = SlabSystem.withSlabLoads(all).memberLoads.size - all.memberLoads.size
+        val l2 = SlabSystem.withSlabLoads(two).memberLoads.size - two.memberLoads.size
+        assertTrue(l1 < l2)
+    }
+}

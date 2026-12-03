@@ -90,17 +90,17 @@ object SlabSystem {
         }
     }
 
-    fun addSlabs(m: FrameModel, bays: List<Bay>, t: Double, live: Double, finishes: Double, fck: Double): FrameModel {
+    fun addSlabs(m: FrameModel, bays: List<Bay>, t: Double, live: Double, finishes: Double, fck: Double, action: Int = 0): FrameModel {
         var id = (m.slabs.maxOfOrNull { it.id } ?: 0) + 1
         val existing = m.slabs.mapNotNull { bayOf(m, it) }
         val add = bays.filter { b -> existing.none { e -> abs(e.x0 - b.x0) < TOL && abs(e.x1 - b.x1) < TOL && abs(e.y0 - b.y0) < TOL && abs(e.y1 - b.y1) < TOL && abs(e.z - b.z) < TOL } }
-            .map { SlabSpec(id++, it.corners, t, live, finishes, fck) }
+            .map { SlabSpec(id++, it.corners, t, live, finishes, fck, action) }
         return m.copy(slabs = m.slabs + add)
     }
 
     /** Equivalent UDL coefficient (× w) on an edge of length [edge] for a bay lx × ly (IS 456 Cl. 24.5, Fig. 7). */
-    fun edgeCoefficient(edge: Double, lx: Double, ly: Double): Double = when {
-        ly / lx > 2.0 -> if (abs(edge - ly) < TOL) lx / 2 else 0.0                    // one-way: long beams carry half each
+    fun edgeCoefficient(edge: Double, lx: Double, ly: Double, action: Int = 0): Double = when {
+        action == 1 || (action == 0 && ly / lx > 2.0) -> if (abs(edge - ly) < TOL && ly > lx + TOL) lx / 2 else 0.0   // one-way: long beams carry half each (square bays: caller picks two edges)
         abs(lx - ly) < TOL || abs(edge - lx) < TOL -> lx / 3                           // triangle
         else -> lx / 6 * (3 - (lx / ly) * (lx / ly))                                   // trapezoid
     }
@@ -124,7 +124,7 @@ object SlabSystem {
             val gk = 25 * s.t + s.finishes
             for (k in 0 until 4) {
                 val a = p[k]; val c = p[(k + 1) % 4]; val d = c - a; val l = d.length; if (l < TOL) continue; val u = d * (1.0 / l)
-                val coef = edgeCoefficient(l, b.lx, b.ly); if (coef <= 0) continue
+                val coef = if (s.action == 1 && abs(b.lx - b.ly) < TOL) (if (k % 2 == 0) b.lx / 2 else 0.0) else edgeCoefficient(l, b.lx, b.ly, s.action); if (coef <= 0) continue
                 m.members.filter { mem -> listOf(m.node(mem.i).pos, m.node(mem.j).pos).all { x -> (x - a - u * ((x - a) dot u)).length < TOL && ((x - a) dot u) > -TOL && ((x - a) dot u) < l + TOL } }
                     .forEach { mem ->
                         add += MemberLoad(mem.id, LoadDir.GLOBAL_Z, -gk * coef, LoadCase.DL)
@@ -180,7 +180,7 @@ object SlabSystem {
             2 to 0 -> SlabEdgeCase.TWO_SHORT; 0 to 2 -> SlabEdgeCase.TWO_LONG; 2 to 1 -> SlabEdgeCase.THREE_LONG_CONT; 1 to 2 -> SlabEdgeCase.THREE_SHORT_CONT
             else -> SlabEdgeCase.FOUR
         }
-        val type = if (b.ly / b.lx > 2.0) SlabType.ONE_WAY_SS else SlabType.TWO_WAY_RESTRAINED
+        val type = when (s.action) { 1 -> SlabType.ONE_WAY_SS; 2 -> SlabType.TWO_WAY_RESTRAINED; else -> if (b.ly / b.lx > 2.0) SlabType.ONE_WAY_SS else SlabType.TWO_WAY_RESTRAINED }
         val inp = SlabInput(b.lx, b.ly, s.t * 1000, 20.0, 10.0, 8.0, s.finishes, s.live, s.fck, fy, type, edge)
         // drawing edges: 0 / 2 run along lx, 1 / 3 along ly; the model's edge 0 runs along X
         val drawCont = if (b.x1 - b.x0 <= b.y1 - b.y0 + TOL) cont else listOf(cont[3], cont[0], cont[1], cont[2])

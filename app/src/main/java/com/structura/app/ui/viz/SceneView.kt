@@ -307,7 +307,7 @@ private fun DrawScope.drawScene(scene: Scene3D, cam: SceneCamera, progress: Floa
                 val b = it.a + (it.b - it.a) * f
                 prims += Prim.Seg(scr(it.a), scr(b), loadColor(it.kind), 2f, -1e3, dashed = it.dashed)
             }
-            is Scene3D.Label -> prims += Prim.Txt(scr(it.at), it.text, (if (sceneMono) Color(0xFF111111) else Ink).copy(alpha = f.toFloat()), if (it.strong) 27f else 23f, it.strong, -2e3)
+            is Scene3D.Label -> prims += Prim.Txt(scr(it.at), it.text, (if (sceneMono) Color(0xFF111111) else Ink).copy(alpha = f.toFloat()), if (it.strong) 40f else 34f, it.strong, -2e3)
             is Scene3D.Dim -> {
                 val a = scr(it.a); val b = scr(it.b)
                 val col = (if (sceneMono) Color(0xFF111111) else Cyan).copy(alpha = f.toFloat())
