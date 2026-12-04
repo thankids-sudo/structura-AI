@@ -20,6 +20,29 @@ import kotlin.math.min
  * members (single-member detail view, with every stirrup / tie drawn).
  */
 object ModelScenes {
+    /**
+     * Level of the slab top for a bay: the beams are modelled on their centre lines, so the slab top is lifted by half the
+     * deepest edge-beam depth to be flush with the beam top (slab cast monolithic with the beams, IS 456 Cl. 23.1.2).
+     */
+    fun slabTop(model: com.structura.core.fem.FrameModel, corners: List<Int>, z: Double): Double {
+        var h = 0.0
+        for (k in corners.indices) {
+            val a = corners[k]; val b = corners[(k + 1) % corners.size]
+            val pa = model.node(a).pos; val pb = model.node(b).pos
+            for (m in model.members) {
+                val mi = model.node(m.i).pos; val mj = model.node(m.j).pos
+                if (abs(mi.z - z) > 1e-3 || abs(mj.z - z) > 1e-3) continue
+                // member collinear with and overlapping the edge a–b
+                val e = pb - pa; val el = e.length; if (el < 1e-9) continue
+                val u = e * (1.0 / el)
+                fun off(p: com.structura.core.fem.Vec3) = (p - pa).let { d -> val t = d.x * u.x + d.y * u.y + d.z * u.z; Pair(t, (d - u * t).length) }
+                val (ti, di) = off(mi); val (tj, dj) = off(mj)
+                if (di < 1e-3 && dj < 1e-3 && maxOf(ti, tj) > 1e-3 && minOf(ti, tj) < el - 1e-3) h = maxOf(h, m.section.h)
+            }
+        }
+        return z + h / 2
+    }
+
     private fun f2(v: Double) = String.format(java.util.Locale.US, "%.2f", v)
     private fun f0(v: Double) = String.format(java.util.Locale.US, "%.0f", v)
     private fun v(p: com.structura.core.fem.Vec3) = V(p.x, p.y, p.z)
@@ -113,8 +136,9 @@ object ModelScenes {
             sb.stage("Slabs")
             for (sl in model.slabs) {
                 val b = com.structura.core.fem.SlabSystem.bayOf(model, sl) ?: continue
-                sb.solid(Solids.box((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.z - sl.t + 0.0, b.z, b.x1 - b.x0, b.y1 - b.y0), Mat.CONCRETE)
-                sb.label(V((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.z + 0.05), "S${sl.id} D${(sl.t * 1000).toInt()}")
+                val zt = slabTop(model, b.corners, b.z)
+                sb.solid(Solids.box((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, zt - sl.t, zt, b.x1 - b.x0, b.y1 - b.y0), Mat.CONCRETE)
+                sb.label(V((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, zt + 0.05), "S${sl.id} D${(sl.t * 1000).toInt()}")
             }
         }
         // ---- sunshades (chajja) on lintels: tapered cantilever slab from the outer face, top bars anchored into the lintel
@@ -440,7 +464,8 @@ object ModelScenes {
         if (!detail && slabs != null) for (sd in slabs) {
             val bay = sd.bay; val t = sd.slab.t; val cv = 0.02
             val phi = sd.input.barDia; val pm = phi / 1000
-            val zb = bay.z - t + cv + pm / 2; val zt = bay.z - cv - pm / 2
+            val zs = slabTop(model, bay.corners, bay.z)          // slab top flush with the beam top (SP 34 Fig. 9.x)
+            val zb = zs - t + cv + pm / 2; val zt = zs - cv - pm / 2
             val shortAlongX = (bay.x1 - bay.x0) <= (bay.y1 - bay.y0) + 1e-9
             fun rows(sp: Double, from: Double, to: Double, cap: Int): List<Double> {
                 val n = max(2, ((to - from) / max(sp / 1000, 0.05)).toInt() + 1)
